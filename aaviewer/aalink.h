@@ -121,8 +121,16 @@
 #define AALINK_KEY_PLAY 7
 #define AALINK_KEY_NEXT 8
 #define AALINK_KEY_PREV 9
-#define AALINK_KEYS 10
-#define AALINK_KEY_CODES { 0x03, 0x04, 0x13, 0x14, 0x15, 0x16, 0x17, 0x55, 0x57, 0x58 }
+/* (From 10 on since 2026-11-25; a bridge from before takes no notice of
+ * them.  Their codes as aasdk's ButtonCode has them: the navigation,
+ * the media and the telephone application, and the microphone, which
+ * is the assistant.) */
+#define AALINK_KEY_NAVIGATION 10
+#define AALINK_KEY_MEDIA 11
+#define AALINK_KEY_TEL 12
+#define AALINK_KEY_VOICE 13
+#define AALINK_KEYS 14
+#define AALINK_KEY_CODES { 0x03, 0x04, 0x13, 0x14, 0x15, 0x16, 0x17, 0x55, 0x57, 0x58, 65538, 65537, 65540, 0x54 }
 #define AALINK_ROTARY 65536u                 /* the rotary controller's scan code */
 
 /* The bridge's log (an ESP32-S3's: its Wi-Fi, the phone's session, the

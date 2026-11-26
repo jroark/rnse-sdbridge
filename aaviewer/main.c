@@ -1244,7 +1244,7 @@ static void can_note(u16 id, const u8 *d, int len)
     struct can_seen *c;
     /* (The lock, the wheel, the dimmer, and 0x351, whose first byte's bit
      * 1 is the reverse gear: a car, 2026-11-25.) */
-    int watched = id == 0x271 || id == 0x2c3 || (id >= 0x5c0 && id <= 0x5c3) || id == 0x635 || id == 0x351;
+    int watched = id == 0x271 || id == 0x2c3 || (id >= 0x5c0 && id <= 0x5c3) || id == 0x635 || id == 0x351 || id == 0x497;
     can_frames++;
     for (i = 0; i < can_ids && can_seen[i].id != id; i++)
         ;
@@ -1340,14 +1340,33 @@ static void car_poll_viewer(void)
     car_poll();
 }
 
-/* The thumbwheel now, whichever set of codes the wheel is in: 0x0b (taken
- * for the next track), 0x0c (the previous), or 0. */
-static int wheel_roll(void)
+/* The steering wheel's key now as one for the phone, whichever set of
+ * codes the wheel is in: an AALINK_KEY_ plus one, or 0.  The thumbwheel
+ * rolled is the next and the previous track (39 0b / 0c, 3a 02 / 03:
+ * which way is up was not noted), pressed (39 08) play and pause; MODE
+ * (39 01) the phone's home screen; the voice key (3a 1a) the assistant. */
+static int wheel_key(void)
 {
     int k = car_wheel();
-    if (k == 0x0b || k == 0x0c)
-        return k;
-    return wheel_other == 0x02 ? 0x0b : wheel_other == 0x03 ? 0x0c : 0;
+    switch (k) {
+    case 0x0b:
+        return AALINK_KEY_NEXT + 1;
+    case 0x0c:
+        return AALINK_KEY_PREV + 1;
+    case 0x08:
+        return AALINK_KEY_PLAY + 1;
+    case 0x01:
+        return AALINK_KEY_HOME + 1;
+    }
+    switch (wheel_other) {
+    case 0x02:
+        return AALINK_KEY_NEXT + 1;
+    case 0x03:
+        return AALINK_KEY_PREV + 1;
+    case 0x1a:
+        return AALINK_KEY_VOICE + 1;
+    }
+    return 0;
 }
 
 /* The slot with the bridge, and its card processor ours: 0, or -1. */
@@ -1560,7 +1579,12 @@ static int read_blocks(u32 want)
 static const struct {
     u8 key, aa;
 } key_map[] = {
-    { KEY_SELECT, AALINK_KEY_ENTER }, { KEY_NAV, AALINK_KEY_HOME }, { KEY_MEDIA, AALINK_KEY_PLAY },
+    /* (Every key of the faceplate that is not the unit's own: NAV, MEDIA
+     * and TEL open the phone's application of that kind, NAME is the
+     * assistant, RADIO the phone's home screen, INFO play and pause.) */
+    { KEY_SELECT, AALINK_KEY_ENTER }, { KEY_NAV, AALINK_KEY_NAVIGATION }, { KEY_MEDIA, AALINK_KEY_MEDIA },
+    { KEY_TEL, AALINK_KEY_TEL }, { KEY_NAME, AALINK_KEY_VOICE }, { KEY_RADIO, AALINK_KEY_HOME },
+    { KEY_INFO, AALINK_KEY_PLAY },
     { KEY_NEXT, AALINK_KEY_NEXT }, { KEY_PREV, AALINK_KEY_PREV },
     { KEY_SOFT_TL, AALINK_KEY_UP }, { KEY_SOFT_BL, AALINK_KEY_DOWN },
     { KEY_SOFT_TR, AALINK_KEY_RIGHT }, { KEY_SOFT_BR, AALINK_KEY_LEFT },
@@ -1620,21 +1644,19 @@ static void inputs(void)
         wheel_changes++;
         alog("wheel: key %x (0 none)", (u32)wheel);
     }
-    /* The left thumbwheel of an A3 (8P) wheel rolled: the next and the
-     * previous track (0x0b and 0x0c, or 3a 02 and 3a 03: car_poll_viewer;
-     * the kit's seek keys, 4 and 5, are another wheel's and come as NEXT
-     * and PREV by themselves).  Which way is up was not noted: 0x0b and
-     * 02 are taken for the next. */
+    /* The steering wheel's keys that are the phone's (wheel_key; the
+     * kit's seek keys, 4 and 5, are another wheel's and come as NEXT and
+     * PREV by themselves, the volume keys as the knob). */
     {
-        static int roll;
-        int now = wheel_roll();
-        if (now != roll && link_up && !dead) {
-            if (roll)
-                send_input((u32)(roll == 0x0b ? AALINK_KEY_NEXT : AALINK_KEY_PREV) << 1);
+        static int held;
+        int now = wheel_key();
+        if (now != held && link_up && !dead) {
+            if (held)
+                send_input((u32)(held - 1) << 1);
             if (now)
-                send_input((u32)(now == 0x0b ? AALINK_KEY_NEXT : AALINK_KEY_PREV) << 1 | 1);
+                send_input((u32)(now - 1) << 1 | 1);
         }
-        roll = now;
+        held = now;
     }
     /* The volume knob: the unit's amplifier, as everywhere. */
     if (v) {
