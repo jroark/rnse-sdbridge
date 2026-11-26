@@ -55,6 +55,7 @@
 #include "aalink.h"
 #include "../aaview/handoff.h"
 #include "log.h"
+#include "camera.h"
 #include "../linkbench/program.h"
 
 #define STATUS 0xb2400001 /* bits 2, 0: nothing to read; 3, 1: cannot take a word */
@@ -290,8 +291,15 @@ static void log_now(void);
 #define log_now() ((void)0)
 #endif
 
+#ifdef AA_CAMERA
+static void camera_work(void);
+#else
+#define camera_work() ((void)0)
+#endif
+
 static void key_off_check(void)
 {
+    camera_work();
     static u32 at, off_since;
     static int seen_on, off;
     int v;
@@ -1312,6 +1320,9 @@ static u32 served_at, unserved_max;
  * The thumbwheel of either set is kept here for inputs. */
 static u8 wheel_other;               /* 3a KK's key now, 0 none */
 static u32 wheel_other_at;
+/* The reverse gear: bit 1 of the first byte of 0x351 (a car, 2026-11-25). */
+static int reverse;
+static u32 reverse_at;
 
 static void car_poll_viewer(void)
 {
@@ -1332,11 +1343,17 @@ static void car_poll_viewer(void)
             wheel_other = data[0] == 0x3a ? data[1] : 0;
             wheel_other_at = millis();
         }
+        if (id == 0x351 && len >= 1) {
+            reverse = (data[0] & 2) != 0;
+            reverse_at = millis();
+        }
         if (!car_frame(id, data, len) && car_other)
             car_other(id, data, len);
     }
     if (wheel_other && millis() - wheel_other_at > 500)
         wheel_other = 0;
+    if (reverse && millis() - reverse_at > 1000)
+        reverse = 0;
     car_poll();
 }
 
@@ -1368,6 +1385,24 @@ static int wheel_key(void)
     }
     return 0;
 }
+
+#ifdef AA_CAMERA
+/* The camera's picture while the car is in reverse (camera.h), and for
+ * half a second after: between pictures and in waits. */
+static void camera_work(void)
+{
+    static u32 last;
+    static int inside;
+    u32 now = millis();
+    if (!ON_193 || inside)
+        return;
+    inside = 1;
+    if (reverse)
+        last = now;
+    camera(reverse || (last && now - last < 500));
+    inside = 0;
+}
+#endif
 
 /* The slot with the bridge, and its card processor ours: 0, or -1. */
 static int open_bridge(void)

@@ -456,3 +456,38 @@ is at `http://192.168.4.1/` for a device on the bridge's network.
 Tested on the emulator (`viewer_keeps_a_log_on_a_card_on_the_193`: a
 card with the file in two runs of clusters, the bridge's card beside
 it); not yet on a unit.
+
+### The camera
+
+A rear view camera on the unit's analog RGB input (the TV tuner's) does
+not show by itself under the viewer: the stock software puts that
+picture on the screen, and only for its own camera controller.  How it
+does that was read off the stock software (V575 0350) on the emulator,
+2026-11-25:
+
+- It listens to CAN 0x543 (the camera controller's; bit 0 of the first
+  byte: the picture is wanted), not to the reverse gear, and acts only
+  with adaptation channel 4 at 2 (`adp_RvcActivation`; with 1 or 0
+  nothing happens).
+- Then: the video input's clock on (`0xffcc0024` bit 16 cleared); the
+  input at `0xffc51000` enabled (`+0x00 = 0x10449`) and `0xffc53010 =
+  0x11`; four settings over I2C (the master at `0xff908000`, of the
+  R-Car kind) to the device at address 0x4c: registers 1, 2, 3 and 0x11
+  = 0x3f, 0x50, 0x10, 0x20, which fit an AD9883-type RGB converter (a
+  line of 0x3f5 + 1 clocks); the input's window and three buffers of
+  832 x 496 x 2 bytes (`+0x30..0x38`), capture without end (`+0x08 =
+  2`), `0xffc53010 = 0x2011`, then `0x3011`; the display unit's first
+  plane on the same three buffers (mode `0x04004031`) and enabled in
+  the priority register.  Off: `+0x08 = 0`, the enable bit cleared,
+  `0xffc53010 = 0x11`.
+
+The emulator models neither the converter nor the input (the I2C
+transfer was stepped over to see the rest), so this is the order of
+the stock software's writes and nothing about what a unit then shows.
+
+`-DAA_CAMERA` (`aaviewer/camera.c`) does the same while the car is in
+reverse (CAN 0x351, bit 1 of the first byte), with buffers of its own
+and that plane alone on the screen, and puts the viewer's picture back
+when no pictures come for a second and a half.  The log says how each
+I2C setting went and what the input's status is.  Not yet seen on a
+unit.

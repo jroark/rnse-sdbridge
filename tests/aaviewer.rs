@@ -53,7 +53,7 @@ fn build_193_log() -> Option<Vec<u8>> {
         }
         let out = std::process::Command::new("sh").arg(sdk.join("build.sh")).arg("193").arg(here.join("aaviewer"))
             .env("EXTRA_CFLAGS", if std::fs::read_to_string(sdk.join("include/rnse.h")).ok()?.contains("car_lighting") {
-                "-DAA_CRC -DAA_LOG -DAA_LOG_FLUSH_S=1 -DAA_LIGHT"
+                "-DAA_CRC -DAA_LOG -DAA_LOG_FLUSH_S=1 -DAA_LIGHT -DAA_CAMERA"
             } else {
                 "-DAA_CRC -DAA_LOG -DAA_LOG_FLUSH_S=1"
             }).output().ok()?;
@@ -888,6 +888,14 @@ fn viewer_keeps_a_log_on_a_card_on_the_193() {
     m.can_send_cyclic(Frame::new(0x5c3, &[0x3a, 0x03]), 40);
     assert_eq!(m.run(200 * ms), Stop::Budget);
     m.can_send_cyclic(Frame::new(0x5c3, &[0x3a, 0x00]), 40);
+    // The car in reverse for a second (0x351, bit 1): the camera's
+    // picture is switched to, as the stock software does it, and with no
+    // pictures coming (the emulator has no video input) the viewer's own
+    // comes back; out of reverse, all is as before.
+    m.can_send_cyclic(Frame::new(0x351, &[0x02, 0, 0, 0, 0, 0, 0, 0]), 100);
+    assert_eq!(m.run(400 * ms), Stop::Budget, "{:?}: {}", m.cpu.fault, console(&m));
+    assert_eq!(m.run(2_500 * ms), Stop::Budget, "{:?}: {}", m.cpu.fault, console(&m));
+    m.can_send_cyclic(Frame::new(0x351, &[0x00, 0, 0, 0, 0, 0, 0, 0]), 100);
     // On for some seconds: reports, the table of the bus's identifiers
     // (after ten), and writes between them.
     assert_eq!(m.run(11_000 * ms), Stop::Budget, "{:?}: {}", m.cpu.fault, console(&m));
@@ -922,6 +930,7 @@ fn viewer_keeps_a_log_on_a_card_on_the_193() {
         let levels: Vec<u16> = m.panel.from_unit[6].as_ref().unwrap().chunks(2).map(|c| u16::from_be_bytes([c[0], c[1]])).collect();
         assert_eq!(levels, vec![983, 706, 4427, 4535, 1774, 7973], "{}", said);
     }
+    assert!(said.contains("camera: on") && said.contains("camera: NO PICTURES"), "{}", said);
     assert!(said.contains("can: 5c3 first: 39 0b") && said.contains("input: key 11 down") && said.contains("input: key 10 up"), "{}", said);
     assert!(said.contains("input: key 13 down") && said.contains("input: key 12 up"), "{}", said);
     // The bridge's lines, each whole, the last (not yet ended) not there.
