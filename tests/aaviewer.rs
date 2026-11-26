@@ -878,6 +878,12 @@ fn viewer_keeps_a_log_on_a_card_on_the_193() {
     m.can_send_cyclic(Frame::new(0x5c3, &[0x39, 0x0b]), 40);
     assert_eq!(m.run(200 * ms), Stop::Budget);
     m.can_send_cyclic(Frame::new(0x5c3, &[0x39, 0x00]), 40);
+    assert_eq!(m.run(300 * ms), Stop::Budget);
+    // The wheel's other set of codes (after its telephone key): 3a 03,
+    // the previous track.
+    m.can_send_cyclic(Frame::new(0x5c3, &[0x3a, 0x03]), 40);
+    assert_eq!(m.run(200 * ms), Stop::Budget);
+    m.can_send_cyclic(Frame::new(0x5c3, &[0x3a, 0x00]), 40);
     // On for some seconds: reports, the table of the bus's identifiers
     // (after ten), and writes between them.
     assert_eq!(m.run(11_000 * ms), Stop::Budget, "{:?}: {}", m.cpu.fault, console(&m));
@@ -907,6 +913,7 @@ fn viewer_keeps_a_log_on_a_card_on_the_193() {
     assert!(said.contains("can: 271 first: 03") && said.contains("can: 635 first: 12 34"), "{}", said);
     assert!(said.contains("ignition: 3 "), "{}", said);
     assert!(said.contains("can: 5c3 first: 39 0b") && said.contains("input: key 11 down") && said.contains("input: key 10 up"), "{}", said);
+    assert!(said.contains("input: key 13 down") && said.contains("input: key 12 up"), "{}", said);
     // The bridge's lines, each whole, the last (not yet ended) not there.
     let from_bridge: Vec<&str> = said.lines().filter_map(|l| l.split_once(" E ").map(|(_, t)| t)).collect();
     let sent: Vec<&str> = bridge.lines().collect();

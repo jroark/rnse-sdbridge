@@ -1299,23 +1299,54 @@ static void can_table(void)
  * line keeps only a few bytes: keys are lost beyond some tens of ms). */
 static u32 served_at, unserved_max;
 
-static void car_poll_logged(void)
+#endif
+
+/* The car's frames before the kit's car driver has them (the 193;
+ * panel_service's hook in the kit's car_poll's place, which it calls).
+ * An A3's (8P) steering wheel has two sets of codes on 0x5c3: 39 KK,
+ * the kit's, and, after its telephone key (3a 1c), 3a KK, where the
+ * left thumbwheel is 02 and 03 instead of 0b and 0c (a car, 2026-11-25:
+ * the wheel's next and previous "stopped working" after that key).
+ * The thumbwheel of either set is kept here for inputs. */
+static u8 wheel_other;               /* 3a KK's key now, 0 none */
+static u32 wheel_other_at;
+
+static void car_poll_viewer(void)
 {
     u16 id;
     u8 data[8];
     int len;
+#ifdef AA_LOG
     u32 now = millis();
     if (served_at && now - served_at > unserved_max)
         unserved_max = now - served_at;
     served_at = now;
+#endif
     while ((len = can_receive(&id, data)) >= 0) {
+#ifdef AA_LOG
         can_note(id, data, len);
+#endif
+        if (id == 0x5c3 && len >= 2) {
+            wheel_other = data[0] == 0x3a ? data[1] : 0;
+            wheel_other_at = millis();
+        }
         if (!car_frame(id, data, len) && car_other)
             car_other(id, data, len);
     }
+    if (wheel_other && millis() - wheel_other_at > 500)
+        wheel_other = 0;
     car_poll();
 }
-#endif
+
+/* The thumbwheel now, whichever set of codes the wheel is in: 0x0b (taken
+ * for the next track), 0x0c (the previous), or 0. */
+static int wheel_roll(void)
+{
+    int k = car_wheel();
+    if (k == 0x0b || k == 0x0c)
+        return k;
+    return wheel_other == 0x02 ? 0x0b : wheel_other == 0x03 ? 0x0c : 0;
+}
 
 /* The slot with the bridge, and its card processor ours: 0, or -1. */
 static int open_bridge(void)
@@ -1583,20 +1614,25 @@ static void inputs(void)
     int v = panel_knob(KNOB_VOLUME), d = panel_knob(KNOB_SELECT);
     static int wheel;
     if (car_wheel() != wheel) {
-        /* The left thumbwheel of an A3 (8P) wheel rolled: 0x0b and 0x0c
-         * (a car, 2026-11-25; the kit's seek keys, 4 and 5, are another
-         * wheel's and come as NEXT and PREV by themselves).  Which of
-         * the two is up was not noted: 0x0b is taken for the next. */
-        int was = wheel;
         wheel = car_wheel();
         wheel_changes++;
         alog("wheel: key %x (0 none)", (u32)wheel);
-        if (link_up && !dead) {
-            if (was == 0x0b || was == 0x0c)
-                send_input((u32)(was == 0x0b ? AALINK_KEY_NEXT : AALINK_KEY_PREV) << 1);
-            if (wheel == 0x0b || wheel == 0x0c)
-                send_input((u32)(wheel == 0x0b ? AALINK_KEY_NEXT : AALINK_KEY_PREV) << 1 | 1);
+    }
+    /* The left thumbwheel of an A3 (8P) wheel rolled: the next and the
+     * previous track (0x0b and 0x0c, or 3a 02 and 3a 03: car_poll_viewer;
+     * the kit's seek keys, 4 and 5, are another wheel's and come as NEXT
+     * and PREV by themselves).  Which way is up was not noted: 0x0b and
+     * 02 are taken for the next. */
+    {
+        static int roll;
+        int now = wheel_roll();
+        if (now != roll && link_up && !dead) {
+            if (roll)
+                send_input((u32)(roll == 0x0b ? AALINK_KEY_NEXT : AALINK_KEY_PREV) << 1);
+            if (now)
+                send_input((u32)(now == 0x0b ? AALINK_KEY_NEXT : AALINK_KEY_PREV) << 1 | 1);
         }
+        roll = now;
     }
     /* The volume knob: the unit's amplifier, as everywhere. */
     if (v) {
@@ -2030,9 +2066,10 @@ int main(void)
         CARD_MARK[0] = CARD_MARK[1] = 0;
         line("THIS VIEWER IS THE CARD'S (AACAR.BIN)");
     }
-    panel_service_hook = car_poll_logged;
     alog("aaviewer started (the key-out rule: %u s)", (u32)AA_KEYOFF_S);
 #endif
+    if (ON_193)
+        panel_service_hook = car_poll_viewer;
     /* A new viewer over CAN (the kit's canload, from canbench --push):
      * on the 193 into the 1 MiB above the heap, where the SD loader
      * also loads a program; the frames the car driver does not use come
