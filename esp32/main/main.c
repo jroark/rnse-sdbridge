@@ -98,12 +98,36 @@ static int link_send(void *ctx, const uint8_t *p, uint32_t n)
     if (via == LINK_USB)
         return usb_aoa_send(p, n);
     if (via == LINK_TCP) {
+        /* (The socket does not block, for the reads: a send that finds
+         * lwIP's buffer full, 5760 bytes of it, says so and is no
+         * failure.  It was taken for one, and the session closed and
+         * begun again, whenever more went out at once than the phone had
+         * yet acknowledged: twice in three minutes in a car, 2026-11-25.
+         * Now it waits for room, three seconds at most.) */
+        uint64_t since = (uint64_t)esp_timer_get_time();
         while (n) {
             int k = send(tcp, p, n, 0);
-            if (k <= 0)
+            if (k > 0) {
+                p += k;
+                n -= (uint32_t)k;
+                since = (uint64_t)esp_timer_get_time();
+                continue;
+            }
+            if (k == 0 || (errno != EAGAIN && errno != EWOULDBLOCK)) {
+                printf("send to the phone: error %d (%s)\n", errno, strerror(errno));
                 return -1;
-            p += k;
-            n -= (uint32_t)k;
+            }
+            if ((uint64_t)esp_timer_get_time() - since > 3000000) {
+                printf("send to the phone: no room for 3 s\n");
+                return -1;
+            }
+            {
+                fd_set w;
+                struct timeval tv = { 0, 20000 };
+                FD_ZERO(&w);
+                FD_SET(tcp, &w);
+                select(tcp + 1, NULL, &w, NULL, &tv);
+            }
         }
         return 0;
     }
