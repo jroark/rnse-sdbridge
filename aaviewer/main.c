@@ -118,6 +118,7 @@ static u16 pins_data, pins_dir;
 static int pins_known;
 static u32 found_ccr;
 static u32 link_first;               /* AALINK.BIN's first sector */
+static int link_up;                  /* the bridge found and its stream being read */
 static u32 chain[9000];
 
 /* ---- the screen before the picture --------------------------------- */
@@ -283,8 +284,10 @@ static void display_watch(void)
 static void leave(void);
 #ifdef AA_LOG
 static void log_work(void);
+static void log_now(void);
 #else
 #define log_work() ((void)0)
+#define log_now() ((void)0)
 #endif
 
 static void key_off_check(void)
@@ -314,6 +317,7 @@ static void key_off_check(void)
         off = 1;
         off_since = at;
         alog("key out: the viewer ends in %u s unless it comes back", (u32)AA_KEYOFF_S);
+        log_now();
         return;
     }
     if (at - off_since < AA_KEYOFF_S * 1000u)
@@ -1048,6 +1052,40 @@ static void log_idle(void)
     sound_pump();
 }
 
+/* A newer viewer on the card (the card just started): AACAR.BIN in its
+ * top directory is loaded and started in this one's place, so that a
+ * viewer on a disc, which costs a disc to change, can be replaced by a
+ * file.  Nothing is written anywhere.  The viewer started so finds the
+ * mark this one leaves in RAM and does not load the file again; a file
+ * that is no program of the kit's is refused by run_image and this
+ * viewer goes on. */
+#define CARD_VIEWER "AACAR   BIN"
+#define CARD_VIEWER_AT ((u8 *)0x8c000000)    /* as canload's buffer: 1 MiB above the heap */
+#define CARD_MARK ((volatile u32 *)0x8c100000)
+#define CARD_MARK0 0x41414341u
+#define CARD_MARK1 0x52554e21u
+static int from_card;
+
+static void card_viewer(int k)
+{
+    u32 size = 0;
+    int r;
+    if (from_card)
+        return;
+    r = sd_load(CARD_VIEWER, CARD_VIEWER_AT, 0x100000, &size);
+    if (r) {
+        alog("card: no AACAR.BIN in slot %d (%d): this viewer goes on", k == 0 ? 2 : 1, r);
+        return;
+    }
+    line("A NEWER VIEWER ON THE CARD (AACAR.BIN): STARTING IT");
+    CARD_MARK[0] = CARD_MARK0;
+    CARD_MARK[1] = CARD_MARK1;
+    r = run_image(CARD_VIEWER_AT, size);
+    CARD_MARK[0] = 0;
+    alog("card: AACAR.BIN (%u bytes) did not start (%d)", size, r);
+    line("AACAR.BIN IS NO PROGRAM FOR THIS UNIT: NOT STARTED");
+}
+
 /* The card with AALOG.TXT, looked for in the unit's slot 1 first, until
  * there is one (the first five times the bridge is looked for); what it
  * has so far written at once, to see that writing works, and the result
@@ -1069,6 +1107,7 @@ static void log_card_find(void)
             alog("log: select %d (slot %d): no card that starts (%d)", k, k == 0 ? 2 : 1, r);
             continue;
         }
+        card_viewer(k);
         r = alog_open(&first, &of);
         if (r) {
             alog("log: select %d (slot %d): no AALOG.TXT to write to (%d)", k, k == 0 ? 2 : 1, r);
@@ -1158,6 +1197,15 @@ static void bridge_log(void)
 #ifndef AA_LOG_FLUSH_S
 #define AA_LOG_FLUSH_S 15
 #endif
+static int log_due;
+
+/* What is kept written at the next chance (the key out: the unit may
+ * lose its supply within seconds). */
+static void log_now(void)
+{
+    log_due = 1;
+}
+
 static void log_work(void)
 {
     static u32 at;
@@ -1167,7 +1215,8 @@ static void log_work(void)
     inside = 1;
     if (link_up && bridge_card.slot >= 0)
         bridge_log();
-    if (millis() - at >= (link_up ? AA_LOG_FLUSH_S * 1000u : 3000u)) {
+    if (log_due || millis() - at >= (link_up ? AA_LOG_FLUSH_S * 1000u : 3000u)) {
+        log_due = 0;
         int r = alog_flush(log_idle, &bridge_card);
         at = millis();
         if (r < 0)
@@ -1534,9 +1583,20 @@ static void inputs(void)
     int v = panel_knob(KNOB_VOLUME), d = panel_knob(KNOB_SELECT);
     static int wheel;
     if (car_wheel() != wheel) {
+        /* The left thumbwheel of an A3 (8P) wheel rolled: 0x0b and 0x0c
+         * (a car, 2026-11-25; the kit's seek keys, 4 and 5, are another
+         * wheel's and come as NEXT and PREV by themselves).  Which of
+         * the two is up was not noted: 0x0b is taken for the next. */
+        int was = wheel;
         wheel = car_wheel();
         wheel_changes++;
         alog("wheel: key %x (0 none)", (u32)wheel);
+        if (link_up && !dead) {
+            if (was == 0x0b || was == 0x0c)
+                send_input((u32)(was == 0x0b ? AALINK_KEY_NEXT : AALINK_KEY_PREV) << 1);
+            if (wheel == 0x0b || wheel == 0x0c)
+                send_input((u32)(wheel == 0x0b ? AALINK_KEY_NEXT : AALINK_KEY_PREV) << 1 | 1);
+        }
     }
     /* The volume knob: the unit's amplifier, as everywhere. */
     if (v) {
@@ -1965,6 +2025,11 @@ int main(void)
      * reports, say, go through the controller as it was left.) */
     car_init();
 #ifdef AA_LOG
+    if (CARD_MARK[0] == CARD_MARK0 && CARD_MARK[1] == CARD_MARK1) {
+        from_card = 1;
+        CARD_MARK[0] = CARD_MARK[1] = 0;
+        line("THIS VIEWER IS THE CARD'S (AACAR.BIN)");
+    }
     panel_service_hook = car_poll_logged;
     alog("aaviewer started (the key-out rule: %u s)", (u32)AA_KEYOFF_S);
 #endif

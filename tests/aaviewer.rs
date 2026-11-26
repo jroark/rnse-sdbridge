@@ -743,6 +743,11 @@ fn viewer_keys_on_the_193() {
 /// them), its first `written` sectors text already; and where the file's
 /// sector n is on the card.
 fn log_card(sectors: u32, written: u32) -> (Vec<u8>, impl Fn(u32) -> usize) {
+    log_card_with(sectors, written, None)
+}
+
+/// The same with a file AACAR.BIN (a viewer to start from the card).
+fn log_card_with(sectors: u32, written: u32, viewer: Option<&[u8]>) -> (Vec<u8>, impl Fn(u32) -> usize) {
     const TOTAL: u32 = 20480;
     const PER: u32 = 4;
     const FAT: u32 = 20;
@@ -794,6 +799,24 @@ fn log_card(sectors: u32, written: u32) -> (Vec<u8>, impl Fn(u32) -> usize) {
     }
     let other = ((data + half * PER) * 512) as usize;
     c[other..other + 2048].fill(0x5a);
+    if let Some(v) = viewer {
+        // After the log's clusters, in one run.
+        let first = 3 + clusters;
+        let n = (v.len() as u32).div_ceil(PER * 512);
+        for fat in 0..2 {
+            let at = (1 + fat * FAT) as usize * 512;
+            for k in 0..n {
+                let e = at + 2 * (first + k) as usize;
+                c[e..e + 2].copy_from_slice(&(if k + 1 < n { (first + k + 1) as u16 } else { 0xffff }).to_le_bytes());
+            }
+        }
+        c[root + 64..root + 75].copy_from_slice(b"AACAR   BIN");
+        c[root + 64 + 11] = 0x20;
+        c[root + 64 + 26..root + 64 + 28].copy_from_slice(&(first as u16).to_le_bytes());
+        c[root + 64 + 28..root + 64 + 32].copy_from_slice(&(v.len() as u32).to_le_bytes());
+        let at = ((data + (first - 2) * PER) * 512) as usize;
+        c[at..at + v.len()].copy_from_slice(v);
+    }
     (c, place)
 }
 
@@ -850,6 +873,11 @@ fn viewer_keeps_a_log_on_a_card_on_the_193() {
         }
         assert_eq!(m.run(100 * ms), Stop::Budget, "{:?}: {}", m.cpu.fault, console(&m));
     }
+    // The thumbwheel of an A3's steering wheel rolled (0x5c3: 39 0b, then
+    // none): the next track's key, down and up.
+    m.can_send_cyclic(Frame::new(0x5c3, &[0x39, 0x0b]), 40);
+    assert_eq!(m.run(200 * ms), Stop::Budget);
+    m.can_send_cyclic(Frame::new(0x5c3, &[0x39, 0x00]), 40);
     // On for some seconds: reports, the table of the bus's identifiers
     // (after ten), and writes between them.
     assert_eq!(m.run(11_000 * ms), Stop::Budget, "{:?}: {}", m.cpu.fault, console(&m));
@@ -878,6 +906,7 @@ fn viewer_keeps_a_log_on_a_card_on_the_193() {
     assert!(said.contains("screen: BRIDGE IN SLOT 2"), "{}", said);
     assert!(said.contains("can: 271 first: 03") && said.contains("can: 635 first: 12 34"), "{}", said);
     assert!(said.contains("ignition: 3 "), "{}", said);
+    assert!(said.contains("can: 5c3 first: 39 0b") && said.contains("input: key 11 down") && said.contains("input: key 10 up"), "{}", said);
     // The bridge's lines, each whole, the last (not yet ended) not there.
     let from_bridge: Vec<&str> = said.lines().filter_map(|l| l.split_once(" E ").map(|(_, t)| t)).collect();
     let sent: Vec<&str> = bridge.lines().collect();
@@ -928,4 +957,37 @@ fn viewer_goes_on_without_a_log_it_cannot_write_on_the_193() {
     assert!(m.can().tx.iter().any(|f| f.id == 0x7f8 && f.data[0] == 0xdb && f.data[1] == 0 && f.data[2] == 0xff), "the result on CAN");
     let after = m.cpu.io.navi.as_ref().unwrap().sdhi.cards[1].as_ref().unwrap().image().unwrap().to_vec();
     assert!(after == before);
+}
+
+/// A newer viewer on the card (AACAR.BIN beside the log's file): the
+/// viewer of the disc loads and starts it in its own place, once (the one
+/// started so does not load the file again), and that one shows the
+/// pictures and keeps the log.
+#[test]
+fn viewer_starts_a_newer_viewer_from_the_card_on_the_193() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let Some(program) = build_193_log() else { return };
+    let Some(card) = card(&root.join("tests/data/margin.264")) else { return };
+    let want = std::fs::read_to_string(root.join("tests/data/margin.crc")).unwrap().lines().filter(|l| !l.trim().is_empty()).count();
+    let (image, place) = log_card_with(600, 0, Some(&program));
+    let mut log = rnse::dev::sdhi::Card::from_bytes(image).unwrap();
+    log.set_writable(true);
+    let mut m = start_193(&program, card);
+    assert!(m.insert_card(1, log));
+    let ms = m.cycles_per_ms();
+    for _ in 0..600 {
+        if console(&m).matches("aaviewer: frame ").count() >= want {
+            break;
+        }
+        assert_eq!(m.run(100 * ms), Stop::Budget, "{:?}: {}", m.cpu.fault, console(&m));
+    }
+    assert_eq!(m.run(3_000 * ms), Stop::Budget, "{:?}: {}", m.cpu.fault, console(&m));
+    let text = console(&m);
+    assert_eq!(text.matches("rnse sdk: aaviewer").count(), 2, "{}", text);
+    assert_eq!(text.matches("A NEWER VIEWER ON THE CARD").count(), 1, "{}", text);
+    assert!(text.contains("THIS VIEWER IS THE CARD'S"), "{}", text);
+    assert_eq!(text.matches("aaviewer: frame ").count(), want, "{}", text);
+    let after = m.cpu.io.navi.as_ref().unwrap().sdhi.cards[1].as_ref().unwrap().image().unwrap().to_vec();
+    let said = String::from_utf8_lossy(&after[place(0)..place(0) + 2048]).into_owned();
+    assert!(said.contains("screen: THIS VIEWER IS THE CARD'S"), "{}", said);
 }
