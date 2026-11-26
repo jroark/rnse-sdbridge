@@ -1242,7 +1242,9 @@ static void can_note(u16 id, const u8 *d, int len)
     u32 i;
     int k, same = 1;
     struct can_seen *c;
-    int watched = id == 0x271 || id == 0x2c3 || (id >= 0x5c0 && id <= 0x5c3);
+    /* (The lock, the wheel, the dimmer, and 0x351, whose first byte's bit
+     * 1 is the reverse gear: a car, 2026-11-25.) */
+    int watched = id == 0x271 || id == 0x2c3 || (id >= 0x5c0 && id <= 0x5c3) || id == 0x635 || id == 0x351;
     can_frames++;
     for (i = 0; i < can_ids && can_seen[i].id != id; i++)
         ;
@@ -2070,6 +2072,12 @@ int main(void)
 #endif
     if (ON_193)
         panel_service_hook = car_poll_viewer;
+#ifdef AA_LIGHT
+    /* The screen's and the keys' lighting as the car's dimmer asks for
+     * it (CAN 0x635), as the stock software does it (the kit's car.c;
+     * needs a kit with car_lighting). */
+    car_lighting = 1;
+#endif
     /* A new viewer over CAN (the kit's canload, from canbench --push):
      * on the 193 into the 1 MiB above the heap, where the SD loader
      * also loads a program; the frames the car driver does not use come

@@ -52,7 +52,11 @@ fn build_193_log() -> Option<Vec<u8>> {
             return None;
         }
         let out = std::process::Command::new("sh").arg(sdk.join("build.sh")).arg("193").arg(here.join("aaviewer"))
-            .env("EXTRA_CFLAGS", "-DAA_CRC -DAA_LOG -DAA_LOG_FLUSH_S=1").output().ok()?;
+            .env("EXTRA_CFLAGS", if std::fs::read_to_string(sdk.join("include/rnse.h")).ok()?.contains("car_lighting") {
+                "-DAA_CRC -DAA_LOG -DAA_LOG_FLUSH_S=1 -DAA_LIGHT"
+            } else {
+                "-DAA_CRC -DAA_LOG -DAA_LOG_FLUSH_S=1"
+            }).output().ok()?;
         if !out.status.success() {
             let text = String::from_utf8_lossy(&out.stderr);
             assert!(text.contains("gcc: not found") || text.contains("gcc: command not found"), "build: {}", text);
@@ -862,7 +866,7 @@ fn viewer_keeps_a_log_on_a_card_on_the_193() {
     let ms = m.cycles_per_ms();
     m.can().start();
     m.can_send_cyclic(Frame::new(0x271, &[0x03]), 100);
-    m.can_send_cyclic(Frame::new(0x635, &[0x12, 0x34]), 500);
+    m.can_send_cyclic(Frame::new(0x635, &[0x20, 0x40, 0x00]), 500);
     let crcs = |m: &Machine| -> Vec<String> {
         console(m).lines().filter_map(|l| l.strip_prefix("aaviewer: frame "))
             .filter_map(|l| l.split(" crc ").nth(1)).map(|c| c.trim().to_ascii_lowercase()).collect()
@@ -910,8 +914,14 @@ fn viewer_keeps_a_log_on_a_card_on_the_193() {
     assert!(said.contains("==== aaviewer's log"), "{}", said);
     assert!(said.contains("on the card in slot 1 from sector 3 of the file's 600"), "{}", said);
     assert!(said.contains("screen: BRIDGE IN SLOT 2"), "{}", said);
-    assert!(said.contains("can: 271 first: 03") && said.contains("can: 635 first: 12 34"), "{}", said);
+    assert!(said.contains("can: 271 first: 03") && said.contains("can: 635 first: 20 40 00"), "{}", said);
     assert!(said.contains("ignition: 3 "), "{}", said);
+    // The lighting as the car's dimmer asked for it (0x635: 20 40): the
+    // stock software's six levels for that, sent to the faceplate.
+    if std::fs::read_to_string(std::env::var_os("RNSE_SDK").map(std::path::PathBuf::from).unwrap_or_else(|| root.join("../rnse-sdk")).join("include/rnse.h")).unwrap().contains("car_lighting") {
+        let levels: Vec<u16> = m.panel.from_unit[6].as_ref().unwrap().chunks(2).map(|c| u16::from_be_bytes([c[0], c[1]])).collect();
+        assert_eq!(levels, vec![983, 706, 4427, 4535, 1774, 7973], "{}", said);
+    }
     assert!(said.contains("can: 5c3 first: 39 0b") && said.contains("input: key 11 down") && said.contains("input: key 10 up"), "{}", said);
     assert!(said.contains("input: key 13 down") && said.contains("input: key 12 up"), "{}", said);
     // The bridge's lines, each whole, the last (not yet ended) not there.
