@@ -194,29 +194,48 @@ static void line(const char *text)
 #define CAN193 0xffdf0000
 #define CAN193_MB1 (CAN193 + 0x100 + 0x20)
 
+/* (A frame takes a millisecond and a half.  With nobody on the bus to
+ * acknowledge it the controller sends it over and over: say used to
+ * wait for that, some hundreds of milliseconds a record and a dozen
+ * records every two seconds, with neither the bridge read nor the
+ * faceplate served meanwhile.  A bench 193 alone on its bus, 2026-11-25:
+ * the bridge read at 150 KB/s of the phone's 250, its ring full, the
+ * sound dropped, no key answered.  Now a record waits 3 ms at most, and
+ * after one that nobody acknowledged the next five seconds' are not
+ * sent at all.) */
+static u32 say_unheard;              /* records nobody acknowledged */
+
 static void say(u8 test, u8 item, u32 value, u32 second)
 {
     u8 d[8] = { test, item, (u8)(value >> 24), (u8)(value >> 16), (u8)(value >> 8), (u8)value, (u8)(second >> 8), (u8)second };
-    u32 n;
+    static u32 quiet_until;
+    static int quiet;
+    u32 t;
     int i;
     if (screen_width == 400)
         return;
+    if (quiet && (s32)(millis() - quiet_until) < 0)
+        return;
+    quiet = 0;
     REG16(CAN193_MB1 + 0x00) = (u16)(0x7f8 << 2);
     for (i = 0; i < 8; i++)
         REG8(CAN193_MB1 + 0x08 + i) = d[i];
     REG16(CAN193_MB1 + 0x10) = 8;
     REG32(CAN193 + 0x20) = 0x00000002;
-    for (n = 0; n < 400000; n++)
-        if (REG16(CAN193 + 0x32) & 0x0002)
-            break;
+    t = micros();
+    while (!(REG16(CAN193 + 0x32) & 0x0002) && micros() - t < 3000)
+        ;
     if (REG16(CAN193 + 0x32) & 0x0002) {
         REG16(CAN193 + 0x32) = 0x0002;
         return;
     }
+    say_unheard++;
+    quiet = 1;
+    quiet_until = millis() + 5000;
     REG32(CAN193 + 0x28) = 0x00000002;
-    for (n = 0; n < 400000; n++)
-        if (!(REG16(CAN193 + 0x22) & 0x0002) || (REG16(CAN193 + 0x3a) & 0x0002))
-            break;
+    t = micros();
+    while ((REG16(CAN193 + 0x22) & 0x0002) && !(REG16(CAN193 + 0x3a) & 0x0002) && micros() - t < 3000)
+        ;
     REG16(CAN193 + 0x3a) = 0x0002;
 }
 
@@ -1227,11 +1246,19 @@ static void can_table(void)
         alog("can: %x x %u, last: %b", (u32)can_seen[i].id, can_seen[i].count, can_seen[i].data, (int)can_seen[i].len);
 }
 
+/* The longest the faceplate went unserved since the last report (its
+ * line keeps only a few bytes: keys are lost beyond some tens of ms). */
+static u32 served_at, unserved_max;
+
 static void car_poll_logged(void)
 {
     u16 id;
     u8 data[8];
     int len;
+    u32 now = millis();
+    if (served_at && now - served_at > unserved_max)
+        unserved_max = now - served_at;
+    served_at = now;
     while ((len = can_receive(&id, data)) >= 0) {
         can_note(id, data, len);
         if (!car_frame(id, data, len) && car_other)
@@ -1765,6 +1792,8 @@ static void report_log(u32 dt, u32 last_frames, u32 last_bytes)
     alog("sound: dry %u/%u/%u dropped %u/%u/%u gaps %u stalls %u volume %d; car: ignition %d wheel %x, %u frames, %u lost",
         sources[0].dry, sources[1].dry, sources[2].dry, sources[0].dropped, sources[1].dropped, sources[2].dropped, pcm_gaps,
         sound_stalls, volume, car_ignition(), (u32)car_wheel(), can_frames, can_lost());
+    alog("loop: the faceplate unserved for %u ms at most; CAN records nobody acknowledged: %u", unserved_max, say_unheard);
+    unserved_max = 0;
     can_table();
 }
 #else

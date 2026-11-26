@@ -912,6 +912,9 @@ fn viewer_goes_on_without_a_log_it_cannot_write_on_the_193() {
     let mut m = start_193(&program, card);
     assert!(m.insert_card(1, rnse::dev::sdhi::Card::from_bytes(image).unwrap()));
     let ms = m.cycles_per_ms();
+    // (A node on the bus: with nobody to acknowledge them the viewer
+    // stops sending its records.)
+    m.can().start();
     for _ in 0..600 {
         if console(&m).matches("aaviewer: frame ").count() >= want {
             break;
