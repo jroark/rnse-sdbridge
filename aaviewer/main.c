@@ -54,6 +54,7 @@
 #include "h264bsd_decoder.h"
 #include "aalink.h"
 #include "../aaview/handoff.h"
+#include "log.h"
 #include "../linkbench/program.h"
 
 #define STATUS 0xb2400001 /* bits 2, 0: nothing to read; 3, 1: cannot take a word */
@@ -148,6 +149,7 @@ static void line(const char *text)
     int y = 2 + 10 * row;
     console_puts(text);
     console_puts("\n");
+    alog("screen: %s", text);
     if (showing)
         return;
     screen_fill(0, y - 1, screen_width, 10, BLACK);
@@ -239,6 +241,7 @@ static void display_watch(void)
         key = k;
         state = st;
         say(0xd9, (u8)st, (u32)display_position(), (u32)k);
+        alog("display: state %d position %d key %d", st, display_position(), k);
     }
 }
 
@@ -259,6 +262,11 @@ static void display_watch(void)
 #define AA_KEYOFF_S 10
 #endif
 static void leave(void);
+#ifdef AA_LOG
+static void log_work(void);
+#else
+#define log_work() ((void)0)
+#endif
 
 static void key_off_check(void)
 {
@@ -269,6 +277,14 @@ static void key_off_check(void)
         return;
     at = millis();
     v = car_ignition();
+#ifdef AA_LOG
+    {
+        static int was = -2;
+        if (v != was)
+            alog("ignition: %d (bit 0 the key in, bit 1 the ignition on; -1 no message for a second)", v);
+        was = v;
+    }
+#endif
     if (v >= 0)
         seen_on = 1;
     if (!seen_on || (v >= 0 && (v & CAR_KEY_IN))) {
@@ -278,11 +294,13 @@ static void key_off_check(void)
     if (!off) {
         off = 1;
         off_since = at;
+        alog("key out: the viewer ends in %u s unless it comes back", (u32)AA_KEYOFF_S);
         return;
     }
     if (at - off_since < AA_KEYOFF_S * 1000u)
         return;
     say(0xda, 0, AA_KEYOFF_S, (u32)v);
+    alog("key out for %u s: back to the stock software (a restart)", (u32)AA_KEYOFF_S);
     leave();
     restart();
 }
@@ -294,6 +312,7 @@ static void pause(u32 ms)
         panel_service();
         display_watch();
         key_off_check();
+        log_work();
         if (wait_idle)
             wait_idle();
         cpu_idle();
@@ -968,6 +987,10 @@ static void sound_stop(void)
 static void leave(void)
 {
     sound_stop();
+#ifdef AA_LOG
+    alog("leaving");
+    (void)alog_flush(panel_service, 0);
+#endif
     sd_reader = 0;
     dsp_reset();
     if (!ON_193)
@@ -994,6 +1017,230 @@ static void slot_says(int s, const char *what, int r)
     line(text);
 }
 
+#ifdef AA_LOG
+/* ---- the log on a card (log.h) --------------------------------------- */
+
+static struct sdhi_card bridge_card = { -1, 0, 0 };
+static int link_up;
+
+static void log_idle(void)
+{
+    panel_service();
+    sound_pump();
+}
+
+/* The card with AALOG.TXT, looked for in the unit's slot 1 first, until
+ * there is one (the first five times the bridge is looked for); what it
+ * has so far written at once, to see that writing works, and the result
+ * on the screen and on CAN (0xdb 0: value the result, 0 written, second
+ * how, alog_method; 0xdb 1: no card with the file). */
+static void log_card_find(void)
+{
+    static int tries;
+    int k, r;
+    if (alog_select() >= 0 || tries >= 5)
+        return;
+    tries++;
+    for (k = 1; k >= 0; k--) {
+        u32 first, of;
+        char text[96], *q;
+        sd_reader = 0;
+        r = sd_init(k);
+        if (r) {
+            alog("log: select %d (slot %d): no card that starts (%d)", k, k == 0 ? 2 : 1, r);
+            continue;
+        }
+        r = alog_open(&first, &of);
+        if (r) {
+            alog("log: select %d (slot %d): no AALOG.TXT to write to (%d)", k, k == 0 ? 2 : 1, r);
+            continue;
+        }
+        alog("==== aaviewer's log, built " __DATE__ " " __TIME__ ": on the card in slot %d from sector %u of the file's %u",
+            k == 0 ? 2 : 1, first, of);
+        r = first >= of ? -30 : alog_flush(panel_service, 0);
+        q = put_str(text, "LOG: AALOG.TXT IN SLOT ");
+        q = put_dec(q, k == 0 ? 2 : 1);
+        q = put_str(q, r == 0 ? ", WRITING WORKS (WAY " : r == -30 ? ", BUT IT IS FULL (" : ", BUT WRITING FAILED (");
+        q = put_dec(q, r == 0 ? (u32)alog_method() : (u32)-r);
+        q = put_str(q, ")");
+        *q = 0;
+        line(text);
+        say(0xdb, 0, (u32)r, (u32)alog_method());
+        pause(3000); /* (to be read before the picture comes) */
+        return;
+    }
+    if (tries == 1) {
+        say(0xdb, 1, 0, 0);
+        line("LOG: NO CARD WITH AALOG.TXT (NOTHING IS KEPT)");
+        pause(3000);
+    }
+}
+
+/* The bridge's own log (aalink.h), page after page as it is written,
+ * each of its lines one of ours ("E", then the bridge's clock). */
+static void bridge_log(void)
+{
+    static u32 at, wait = 200, next, have, boot, n;
+    static char text[240];
+    static u8 b[512];
+    int pages;
+    if (millis() - at < wait)
+        return;
+    at = millis();
+    wait = 200;
+    for (pages = 0; pages < 8; pages++) {
+        u32 page, used, newest, id, i;
+        if (read_one(link_first + AALINK_INPUT_FIRST + (AALINK_IN_LOG | (next & 0xff)), b))
+            return;
+        if (be32(b) != AALINK_LOG_MAGIC || be32(b + AALINK_LOG_O_USED) > AALINK_LOG_BYTES) {
+            wait = 10000; /* a bridge without a log: asked now and then */
+            return;
+        }
+        page = be32(b + AALINK_LOG_O_PAGE);
+        used = be32(b + AALINK_LOG_O_USED);
+        newest = be32(b + AALINK_LOG_O_NEWEST);
+        id = be32(b + AALINK_LOG_O_BOOT);
+        if (id != boot) {
+            alog(boot ? "bridge: IT HAS STARTED AGAIN: its log from the start" : "bridge: its log, from the oldest it keeps");
+            boot = id;
+            next = have = n = 0;
+            continue;
+        }
+        if (page != next || used < have) {
+            u32 to = newest > AALINK_LOG_PAGES - 2 ? newest - (AALINK_LOG_PAGES - 2) : 0;
+            if (next || page > AALINK_LOG_PAGES)
+                alog("bridge: its log from page %u on is gone; on at page %u", next, to);
+            next = to;
+            have = n = 0;
+            continue;
+        }
+        for (i = have; i < used; i++) {
+            char c = (char)b[AALINK_LOG_HEADER + i];
+            if (c == '\n' || n == sizeof text - 1) {
+                text[n] = 0;
+                alog("E %s", text);
+                n = 0;
+            }
+            if (c != '\n' && c != '\r')
+                text[n++] = c;
+        }
+        have = used;
+        if (used < AALINK_LOG_BYTES)
+            return;
+        next++;
+        have = 0;
+    }
+}
+
+/* Between pictures and in waits: the bridge's log taken, and what is
+ * kept written to the card, every AA_LOG_FLUSH_S seconds while pictures
+ * come (the write holds them up for a moment) and every three without a
+ * bridge. */
+#ifndef AA_LOG_FLUSH_S
+#define AA_LOG_FLUSH_S 15
+#endif
+static void log_work(void)
+{
+    static u32 at;
+    static int inside;
+    if (inside)
+        return;
+    inside = 1;
+    if (link_up && bridge_card.slot >= 0)
+        bridge_log();
+    if (millis() - at >= (link_up ? AA_LOG_FLUSH_S * 1000u : 3000u)) {
+        int r = alog_flush(log_idle, &bridge_card);
+        at = millis();
+        if (r < 0)
+            say(0xdb, 2, (u32)r, (u32)alog_method());
+    }
+    inside = 0;
+}
+
+/* Every frame on the car's bus, before the kit's car driver has it: an
+ * identifier's first frame, then its changes (the lock's and the
+ * steering wheel's all, the others' at most four in ten seconds each),
+ * and every thirty seconds how many of each have come. */
+static struct can_seen {
+    u16 id;
+    u8 len, left;
+    u8 data[8];
+    u32 count;
+} can_seen[96];
+static u32 can_ids, can_frames, can_others;
+
+static void can_note(u16 id, const u8 *d, int len)
+{
+    u32 i;
+    int k, same = 1;
+    struct can_seen *c;
+    int watched = id == 0x271 || id == 0x2c3 || (id >= 0x5c0 && id <= 0x5c3);
+    can_frames++;
+    for (i = 0; i < can_ids && can_seen[i].id != id; i++)
+        ;
+    if (i == can_ids) {
+        if (can_ids == sizeof can_seen / sizeof can_seen[0]) {
+            can_others++;
+            return;
+        }
+        c = &can_seen[can_ids++];
+        c->id = id;
+        c->count = 0;
+        c->left = 4;
+        c->len = 0xff;
+    }
+    c = &can_seen[i];
+    c->count++;
+    if (c->len != (u8)len)
+        same = 0;
+    for (k = 0; k < len && same; k++)
+        if (c->data[k] != d[k])
+            same = 0;
+    if (same)
+        return;
+    if (c->len == 0xff)
+        alog("can: %x first: %b", (u32)id, d, len);
+    else if (watched || c->left) {
+        alog("can: %x: %b", (u32)id, d, len);
+        if (!watched)
+            c->left--;
+    }
+    c->len = (u8)len;
+    for (k = 0; k < len; k++)
+        c->data[k] = d[k];
+}
+
+static void can_table(void)
+{
+    static u32 at, round;
+    u32 i;
+    if (millis() - at < 10000)
+        return;
+    at = millis();
+    for (i = 0; i < can_ids; i++)
+        can_seen[i].left = 4;
+    if (round++ % 3)
+        return;
+    alog("can: %u frames so far, %u lost, %u identifiers (%u frames of others beyond the table)", can_frames, can_lost(), can_ids,
+        can_others);
+    for (i = 0; i < can_ids; i++)
+        alog("can: %x x %u, last: %b", (u32)can_seen[i].id, can_seen[i].count, can_seen[i].data, (int)can_seen[i].len);
+}
+
+static void car_poll_logged(void)
+{
+    u16 id;
+    u8 data[8];
+    int len;
+    while ((len = can_receive(&id, data)) >= 0) {
+        can_note(id, data, len);
+        if (!car_frame(id, data, len) && car_other)
+            car_other(id, data, len);
+    }
+    car_poll();
+}
+#endif
+
 /* The slot with the bridge, and its card processor ours: 0, or -1. */
 static int open_bridge(void)
 {
@@ -1001,7 +1248,14 @@ static int open_bridge(void)
     if (ON_193) {
         /* The chip's SD host, select 0 (the unit's slot 2) first: there
          * the bridge goes when this program is on a card in slot 1. */
+#ifdef AA_LOG
+        log_card_find();
+#endif
         for (s = 0; s < 2; s++) {
+#ifdef AA_LOG
+            if (s == alog_select()) /* the log's card: left as it is */
+                continue;
+#endif
             sd_reader = 0;
             r = sd_init(s);
             if (r) {
@@ -1010,6 +1264,9 @@ static int open_bridge(void)
             }
             if (find_link()) {
                 slot = s == 0 ? 1 : 0; /* the 192's numbering: 1 is SLOT 2 */
+#ifdef AA_LOG
+                sdhi_card_get(&bridge_card);
+#endif
                 return 0;
             }
             slot_says(s == 0 ? 1 : 0, "NO AALINK.BIN", 0);
@@ -1210,6 +1467,11 @@ static void send_input(u32 what)
     input_seq++;
     if (read_one(link_first + AALINK_INPUT_FIRST + AALINK_IN_CODE(input_seq, what), b) == 0)
         inputs_sent++;
+#ifdef AA_LOG
+    if (AALINK_IN_KIND(what) != AALINK_IN_BACKLOG)
+        alog("input: %s %x%s", AALINK_IN_KIND(what) == AALINK_IN_KNOB ? "knob" : "key", what & 0xff,
+            AALINK_IN_KIND(what) == AALINK_IN_KNOB ? "" : what & 1 ? " down" : " up");
+#endif
 #ifdef AA_TRACE
     console_puts("aaviewer: input ");
     console_hex(AALINK_IN_CODE(input_seq, what));
@@ -1247,6 +1509,7 @@ static void inputs(void)
     if (car_wheel() != wheel) {
         wheel = car_wheel();
         wheel_changes++;
+        alog("wheel: key %x (0 none)", (u32)wheel);
     }
     /* The volume knob: the unit's amplifier, as everywhere. */
     if (v) {
@@ -1280,6 +1543,7 @@ static void inputs(void)
      * viewer goes on, CD EJECT working as before. */
     if (panel_return_held()) {
         say(0xd4, 0, 0, 0);
+        alog("RETURN held");
         line("RETURN: NO LOADER TO GO BACK TO (CD EJECT, OR SWITCH OFF)");
     }
 }
@@ -1488,6 +1752,25 @@ static void decode_done(void)
     }
 }
 
+#ifdef AA_LOG
+/* The numbers of the 193's reports (0xd5-0xd7 above) as a line of the
+ * log, and the car's bus now and then. */
+static void report_log(u32 dt, u32 last_frames, u32 last_bytes)
+{
+    alog("video: %u pictures, %u.%u a second, %u KB/s, decode %u ms show %u read %u; blocks again %u late %u missing %u; "
+         "skipped %u dropped %u waiting %u; inputs %u",
+        frames, (frames - last_frames) * 1000 / dt, (frames - last_frames) * 10000 / dt % 10, (bytes_in - last_bytes) / dt,
+        frames ? decode_us / 1000 / frames : 0, frames ? show_us / 1000 / frames : 0, frames ? read_us / 1000 / frames : 0,
+        again, late_blocks, missing_blocks, skipped, dropped_pictures, (u32)ndone, inputs_sent);
+    alog("sound: dry %u/%u/%u dropped %u/%u/%u gaps %u stalls %u volume %d; car: ignition %d wheel %x, %u frames, %u lost",
+        sources[0].dry, sources[1].dry, sources[2].dry, sources[0].dropped, sources[1].dropped, sources[2].dropped, pcm_gaps,
+        sound_stalls, volume, car_ignition(), (u32)car_wheel(), can_frames, can_lost());
+    can_table();
+}
+#else
+#define report_log(dt, f, b) ((void)0)
+#endif
+
 #ifdef AA_TRACE
 static void report(void)
 {
@@ -1533,6 +1816,7 @@ static void report(void)
     *q = 0;
     console_puts(text);
     console_puts("\n");
+    report_log(dt, last_frames, last_bytes);
     last_frames = frames;
     last_bytes = bytes_in;
     last_report = now;
@@ -1557,6 +1841,7 @@ static void report(void)
     say(0xd6, 4, sound_stalls, (u32)sound_stalled);
     say(0xd7, 0, wheel_changes, can_lost());
     say(0xd7, 1, (u32)car_ignition(), (u32)car_wheel());
+    report_log(dt, last_frames, last_bytes);
     last_frames = frames;
     last_bytes = bytes_in;
     last_report = now;
@@ -1612,7 +1897,7 @@ int main(void)
 {
     struct aa_handoff *h = (struct aa_handoff *)AA_HANDOFF;
     u32 idle_since = 0;
-    int r;
+    int r = 0;
 
     board_init();
     console_puts("\nrnse sdk: aaviewer\n");
@@ -1650,6 +1935,10 @@ int main(void)
      * the 193 its can_init left the bus silent, and the viewer's
      * reports, say, go through the controller as it was left.) */
     car_init();
+#ifdef AA_LOG
+    panel_service_hook = car_poll_logged;
+    alog("aaviewer started (the key-out rule: %u s)", (u32)AA_KEYOFF_S);
+#endif
     /* A new viewer over CAN (the kit's canload, from canbench --push):
      * on the 193 into the 1 MiB above the heap, where the SD loader
      * also loads a program; the frames the car driver does not use come
@@ -1800,8 +2089,13 @@ int main(void)
             inputs();
             report();
             key_off_check();
+            log_work();
         }
         link_up = 0;
+#ifdef AA_LOG
+        alog("link: the bridge's reads stopped (%d): starting it again", r);
+        bridge_card.slot = -1;
+#endif
         /* (open_bridge may look at the other slot: its processor is
          * the sound's.) */
         sound_stop();

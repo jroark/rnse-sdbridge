@@ -32,10 +32,45 @@ fn build() -> Option<Vec<u8>> {
     program
 }
 
+/// One build of the 193's viewer at a time: they share the kit's `out`.
+static BUILDING_193: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// The viewer built for the 193 with the log on a card (-DAA_CRC
+/// -DAA_LOG), once; None too when the kit has no `sdhi_card_set` yet.
+fn build_193_log() -> Option<Vec<u8>> {
+    static BUILT: std::sync::Mutex<Option<Option<Vec<u8>>>> = std::sync::Mutex::new(None);
+    let mut built = BUILT.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(program) = built.as_ref() {
+        return program.clone();
+    }
+    let _one = BUILDING_193.lock().unwrap_or_else(|e| e.into_inner());
+    let here = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let sdk = std::env::var_os("RNSE_SDK").map(std::path::PathBuf::from).unwrap_or_else(|| here.join("../rnse-sdk"));
+    let program = (|| {
+        if !std::fs::read_to_string(sdk.join("include/rnse.h")).ok()?.contains("sdhi_card_set") {
+            println!("the kit at {} has no sdhi_card_set: the log's test is skipped", sdk.display());
+            return None;
+        }
+        let out = std::process::Command::new("sh").arg(sdk.join("build.sh")).arg("193").arg(here.join("aaviewer"))
+            .env("EXTRA_CFLAGS", "-DAA_CRC -DAA_LOG -DAA_LOG_FLUSH_S=1").output().ok()?;
+        if !out.status.success() {
+            let text = String::from_utf8_lossy(&out.stderr);
+            assert!(text.contains("gcc: not found") || text.contains("gcc: command not found"), "build: {}", text);
+            return None;
+        }
+        let program = std::fs::read(sdk.join("out/aaviewer-193.bin")).unwrap();
+        let _ = std::process::Command::new("sh").arg(sdk.join("build.sh")).arg("193").arg(here.join("aaviewer")).output();
+        Some(program)
+    })();
+    *built = Some(program.clone());
+    program
+}
+
 /// The viewer built for the 193 (-DAA_CRC), once for the tests here.
 fn build_193() -> Option<Vec<u8>> {
     static BUILT: std::sync::Mutex<Option<Option<Vec<u8>>>> = std::sync::Mutex::new(None);
     let mut built = BUILT.lock().unwrap_or_else(|e| e.into_inner());
+    let _one = BUILDING_193.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(program) = built.as_ref() {
         return program.clone();
     }
@@ -701,4 +736,193 @@ fn viewer_keys_on_the_193() {
     let at = m.console.len();
     assert_eq!(m.run(2500 * ms), Stop::Budget);
     assert!(String::from_utf8_lossy(&m.console[at..]).contains(" fps x10"), "{}", console(&m));
+}
+
+/// A FAT16 card of 10 MB with one file, AALOG.TXT, of `sectors` sectors
+/// of zeros in two runs of clusters (another file's cluster between
+/// them), its first `written` sectors text already; and where the file's
+/// sector n is on the card.
+fn log_card(sectors: u32, written: u32) -> (Vec<u8>, impl Fn(u32) -> usize) {
+    const TOTAL: u32 = 20480;
+    const PER: u32 = 4;
+    const FAT: u32 = 20;
+    const ROOT: u32 = 32;
+    let mut c = vec![0u8; TOTAL as usize * 512];
+    c[0..3].copy_from_slice(&[0xeb, 0x3c, 0x90]);
+    c[3..11].copy_from_slice(b"MSDOS5.0");
+    c[11..13].copy_from_slice(&512u16.to_le_bytes());
+    c[13] = PER as u8;
+    c[14..16].copy_from_slice(&1u16.to_le_bytes());
+    c[16] = 2;
+    c[17..19].copy_from_slice(&512u16.to_le_bytes());
+    c[19..21].copy_from_slice(&(TOTAL as u16).to_le_bytes());
+    c[21] = 0xf8;
+    c[22..24].copy_from_slice(&(FAT as u16).to_le_bytes());
+    c[38] = 0x29;
+    c[54..62].copy_from_slice(b"FAT16   ");
+    c[510] = 0x55;
+    c[511] = 0xaa;
+    let clusters = sectors.div_ceil(PER);
+    let half = clusters / 2;
+    // The file's clusters: 2.., one skipped after the first half.
+    let cluster = move |k: u32| if k < half { 2 + k } else { 3 + k };
+    for fat in 0..2 {
+        let at = (1 + fat * FAT) as usize * 512;
+        let mut set = |n: u32, v: u16| c[at + 2 * n as usize..at + 2 * n as usize + 2].copy_from_slice(&v.to_le_bytes());
+        set(0, 0xfff8);
+        set(1, 0xffff);
+        for k in 0..clusters {
+            set(cluster(k), if k + 1 < clusters { cluster(k + 1) as u16 } else { 0xffff });
+        }
+        set(2 + half, 0xffff); // the other file's
+    }
+    let root = (1 + 2 * FAT) as usize * 512;
+    c[root..root + 11].copy_from_slice(b"AALOG   TXT");
+    c[root + 11] = 0x20;
+    c[root + 26..root + 28].copy_from_slice(&2u16.to_le_bytes());
+    c[root + 28..root + 32].copy_from_slice(&(sectors * 512).to_le_bytes());
+    c[root + 32..root + 43].copy_from_slice(b"OTHER   BIN");
+    c[root + 32 + 11] = 0x20;
+    c[root + 32 + 26..root + 32 + 28].copy_from_slice(&((2 + half) as u16).to_le_bytes());
+    c[root + 32 + 28..root + 32 + 32].copy_from_slice(&2048u32.to_le_bytes());
+    let data = 1 + 2 * FAT + ROOT;
+    let place = move |n: u32| ((data + (cluster(n / PER) - 2) * PER + n % PER) * 512) as usize;
+    for n in 0..written {
+        let at = place(n);
+        c[at..at + 512].fill(b'o');
+        c[at + 511] = b'\n';
+    }
+    let other = ((data + half * PER) * 512) as usize;
+    c[other..other + 2048].fill(0x5a);
+    (c, place)
+}
+
+/// The log on a card (-DAA_LOG): the bridge's card in the unit's slot 2
+/// and a card with AALOG.TXT in slot 1.  The viewer finds the file, goes
+/// on where it was written to before, and writes its lines there (what
+/// the screen said, the pictures' counts, the car's frames) while the
+/// pictures are decoded as without it; nothing else on the card changes.
+#[test]
+fn viewer_keeps_a_log_on_a_card_on_the_193() {
+    use rnse::dev::hcan::Frame;
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let Some(program) = build_193_log() else { return };
+    let Some(mut card) = card(&root.join("tests/data/margin.264")) else { return };
+    let want: Vec<String> = std::fs::read_to_string(root.join("tests/data/margin.crc")).unwrap()
+        .lines().map(|l| l.trim().to_ascii_lowercase()).filter(|l| !l.is_empty()).collect();
+    // The bridge's own log (aalink.h): a page and a half of it, a line
+    // across the two pages' border.
+    let mut bridge = String::from("0.001 s3bridge: start 7 since it was flashed; this one: power on (1)\n");
+    let mut k = 0;
+    while bridge.len() < 492 + 150 {
+        bridge += &format!("{}.5 Wi-Fi: a device joined, line {}\n", k, k);
+        k += 1;
+    }
+    for page in 0..2u32 {
+        let at = (16801 + 8 + 65536 + 0x300 + page as usize) * 512;
+        let text = &bridge.as_bytes()[page as usize * 492..bridge.len().min((page as usize + 1) * 492)];
+        card[at..at + 512].fill(0);
+        card[at..at + 4].copy_from_slice(b"AALG");
+        card[at + 4..at + 8].copy_from_slice(&page.to_be_bytes());
+        card[at + 8..at + 12].copy_from_slice(&(text.len() as u32).to_be_bytes());
+        card[at + 12..at + 16].copy_from_slice(&1u32.to_be_bytes());
+        card[at + 16..at + 20].copy_from_slice(&0x1234_5679u32.to_be_bytes());
+        card[at + 20..at + 20 + text.len()].copy_from_slice(text);
+    }
+    let (image, place) = log_card(600, 3);
+    let before = image.clone();
+    let mut log = rnse::dev::sdhi::Card::from_bytes(image).unwrap();
+    log.set_writable(true);
+
+    let mut m = start_193(&program, card);
+    assert!(m.insert_card(1, log));
+    let ms = m.cycles_per_ms();
+    m.can().start();
+    m.can_send_cyclic(Frame::new(0x271, &[0x03]), 100);
+    m.can_send_cyclic(Frame::new(0x635, &[0x12, 0x34]), 500);
+    let crcs = |m: &Machine| -> Vec<String> {
+        console(m).lines().filter_map(|l| l.strip_prefix("aaviewer: frame "))
+            .filter_map(|l| l.split(" crc ").nth(1)).map(|c| c.trim().to_ascii_lowercase()).collect()
+    };
+    for _ in 0..600 {
+        if crcs(&m).len() >= want.len() {
+            break;
+        }
+        assert_eq!(m.run(100 * ms), Stop::Budget, "{:?}: {}", m.cpu.fault, console(&m));
+    }
+    // On for some seconds: reports, the table of the bus's identifiers
+    // (after ten), and writes between them.
+    assert_eq!(m.run(11_000 * ms), Stop::Budget, "{:?}: {}", m.cpu.fault, console(&m));
+    let text = console(&m);
+    assert!(text.contains("LOG: AALOG.TXT IN SLOT 1, WRITING WORKS (WAY 1)"), "{}", text);
+    assert!(text.contains("BRIDGE IN SLOT 2"), "{}", text);
+    let got = crcs(&m);
+    assert_eq!(got.len(), want.len(), "{}", text);
+    for (i, (g, w)) in got.iter().zip(want.iter()).enumerate() {
+        assert_eq!(g.trim_start_matches('0'), w.trim_start_matches('0'), "frame {}: {}", i, text);
+    }
+
+    let after = m.cpu.io.navi.as_ref().unwrap().sdhi.cards[1].as_ref().unwrap().image().unwrap().to_vec();
+    // The file's text: from its fourth sector on, up to the zeros.
+    let mut file = Vec::new();
+    for n in 0..600 {
+        file.extend_from_slice(&after[place(n)..place(n) + 512]);
+    }
+    assert_eq!(&file[..3 * 512], &before[place(0)..place(0) + 3 * 512], "what was there stays");
+    let end = file.iter().position(|b| *b == 0).unwrap();
+    assert!(end > 3 * 512 && end % 512 == 0, "ends at {}", end);
+    let said = String::from_utf8(file[3 * 512..end].to_vec()).unwrap();
+    println!("{}", said);
+    assert!(said.contains("==== aaviewer's log"), "{}", said);
+    assert!(said.contains("on the card in slot 1 from sector 3 of the file's 600"), "{}", said);
+    assert!(said.contains("screen: BRIDGE IN SLOT 2"), "{}", said);
+    assert!(said.contains("can: 271 first: 03") && said.contains("can: 635 first: 12 34"), "{}", said);
+    assert!(said.contains("ignition: 3 "), "{}", said);
+    // The bridge's lines, each whole, the last (not yet ended) not there.
+    let from_bridge: Vec<&str> = said.lines().filter_map(|l| l.split_once(" E ").map(|(_, t)| t)).collect();
+    let sent: Vec<&str> = bridge.lines().collect();
+    assert!(from_bridge.len() >= sent.len() - 1 && from_bridge[..] == sent[..from_bridge.len()], "{:?}\n{}", from_bridge, said);
+    assert!(said.lines().any(|l| l.contains("video: ") && l.contains(" pictures, ")), "{}", said);
+    assert!(said.lines().any(|l| l.contains("can: 271 x ")), "the table of identifiers: {}", said);
+    // More than one write, so more than a sector, in both runs of clusters
+    // or not: every line whole and in order of its time.
+    let times: Vec<u32> = said.lines().filter(|l| !l.trim().is_empty())
+        .map(|l| { let t = l.split(' ').next().unwrap(); t.replace('.', "").parse().unwrap_or_else(|_| panic!("a line without its time: {:?}", l)) })
+        .collect();
+    assert!(times.len() > 20 && times.windows(2).all(|w| w[0] <= w[1]), "{}", said);
+    // Nothing but the file's sectors written.
+    let mut masked = after.clone();
+    for n in 0..600 {
+        masked[place(n)..place(n) + 512].copy_from_slice(&before[place(n)..place(n) + 512]);
+    }
+    assert!(masked == before, "the card outside AALOG.TXT changed");
+}
+
+/// A card that takes no write (its switch set): said on the screen and
+/// on CAN, the card given up after the three ways, and the pictures
+/// decoded as ever; nothing on the card changed.
+#[test]
+fn viewer_goes_on_without_a_log_it_cannot_write_on_the_193() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let Some(program) = build_193_log() else { return };
+    let Some(card) = card(&root.join("tests/data/margin.264")) else { return };
+    let want = std::fs::read_to_string(root.join("tests/data/margin.crc")).unwrap().lines().filter(|l| !l.trim().is_empty()).count();
+    let (image, _) = log_card(600, 0);
+    let before = image.clone();
+    let mut m = start_193(&program, card);
+    assert!(m.insert_card(1, rnse::dev::sdhi::Card::from_bytes(image).unwrap()));
+    let ms = m.cycles_per_ms();
+    for _ in 0..600 {
+        if console(&m).matches("aaviewer: frame ").count() >= want {
+            break;
+        }
+        assert_eq!(m.run(100 * ms), Stop::Budget, "{:?}: {}", m.cpu.fault, console(&m));
+    }
+    assert_eq!(m.run(8_000 * ms), Stop::Budget, "{:?}: {}", m.cpu.fault, console(&m));
+    let text = console(&m);
+    assert!(text.contains("LOG: AALOG.TXT IN SLOT 1, BUT WRITING FAILED"), "{}", text);
+    assert_eq!(text.matches("aaviewer: frame ").count(), want, "{}", text);
+    assert!(m.can().tx.iter().any(|f| f.id == 0x7f8 && f.data[0] == 0xdb && f.data[1] == 0 && f.data[2] == 0xff), "the result on CAN");
+    let after = m.cpu.io.navi.as_ref().unwrap().sdhi.cards[1].as_ref().unwrap().image().unwrap().to_vec();
+    assert!(after == before);
 }

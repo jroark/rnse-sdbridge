@@ -387,3 +387,72 @@ after the start as it takes it to read a disc.
 Needs rnse-sdk v0.4.0 or later (sound and CAN on the 193; v0.3.0 for the 193's SD host, its 16-bit
 picture, `build.sh` building an example with a `place` file for the
 193).
+
+### A log on a card
+
+The first drive (2026-11-25, the ESP32-S3 fed from slot 2's 3.3 V): the
+connection came and went, the sound stuttered, the steering wheel's seek
+keys did nothing and the viewer did not end with the key out.  In a car
+nothing listens on CAN and the ESP32's console is not connected, so the
+viewer can keep a log on a card instead: built with `-DAA_LOG`
+(`aaviewer/log.c`), it appends text to a file `AALOG.TXT` on a FAT16 or
+FAT32 card (not exFAT) in the slot the bridge is not in.
+
+The file is made beforehand, full of zeros (16 MB is hours):
+
+```sh
+dd if=/dev/zero of=/Volumes/CARD/AALOG.TXT bs=1m count=16
+sync; diskutil eject diskN
+```
+
+Only that file's own sectors are ever written, never the card's tables.
+Each start of the viewer goes on at the first sector that is still
+zeros; a full file takes no more (delete it and make it again).  To
+read it: `tr -d '\0' < /Volumes/CARD/AALOG.TXT > aalog.txt`.
+
+At its start the viewer says on the screen, for three seconds, whether
+it found the file and whether a first write (read back and compared)
+worked: `LOG: AALOG.TXT IN SLOT 1, WRITING WORKS (WAY n)`.  The way is 1
+for CMD25 with the card as it was left, 2 after starting the card
+again, 3 for single sectors (CMD24); the kit's writes
+(`sdhi_write_multi`, `sdhi_write`) had been run on the emulator only
+when this was written.
+
+Each line begins with the viewer's clock (seconds since its start):
+
+- `screen:` what the screen said (the slots, the bridge found or lost);
+- `video:` and `sound:` every two seconds, the numbers of the CAN
+  reports (0xd5-0xd7 above);
+- `can:` every identifier on the car's bus at its first frame, the
+  changes of the ignition lock's (0x271, 0x2c3) and of 0x5c0-0x5c3 (the
+  steering wheel's keys are 0x5c3 in the kit) all, of the others at
+  most four in ten seconds each, and every thirty seconds how many
+  frames of each have come: which identifier moves when a key of the
+  wheel is pressed, and what the lock sends with the key out, can be
+  read off it;
+- `ignition:`, `wheel:`, `input:`, `display:`, `RETURN held`, `key
+  out`: what the viewer made of them;
+- `E`: a line of the ESP32-S3's own log, with its clock after the `E`
+  (below);
+- `link:` the bridge's reads stopped.
+
+The one SD host serves both slots.  The log's card is started once;
+for a write the host is switched to it and back to the bridge (the
+kit's `sdhi_card_set`: some 100 ms and the write, nothing read from the
+bridge meanwhile), every 15 s while pictures come
+(`-DAA_LOG_FLUSH_S=n`) and every 3 s without a bridge, and before the
+viewer ends.  A power cut loses what came since.  Each write is a short
+halt of the picture: a build for finding faults, not for keeping.
+
+**The bridge's log.**  The ESP32-S3's firmware keeps what it prints (the
+start's number and its cause, a brownout among them; devices joining
+and leaving its network, with the reason; the session; every second
+the rates and each device's signal) in a ring of 126 KB as well
+(`esp32/main/blog.c`).  The viewer reads it through the link, a page a
+sector (`aalink.h`, "The bridge's log": the input sectors of kind 3,
+which are no events), and puts its lines into the file.  The same text
+is at `http://192.168.4.1/` for a device on the bridge's network.
+
+Tested on the emulator (`viewer_keeps_a_log_on_a_card_on_the_193`: a
+card with the file in two runs of clusters, the bridge's card beside
+it); not yet on a unit.
