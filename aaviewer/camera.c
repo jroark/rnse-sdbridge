@@ -210,6 +210,20 @@ void camera(int wanted)
     REG32(VIN + 0x24) = 0;
     REG32(VIN + 0x28) = 0x340;
     REG32(VIN + 0x2c) = 0x340;
+    /* The rest of the stock software's writes: the status cleared, the
+     * scaling (0x50 0x800: each field's lines twice, the picture's
+     * height, it seems; without these the car showed the picture
+     * "cropped oddly", 2026-11-26) and its coefficients.  Its interrupts (0x40 9) are
+     * left off: nothing here would answer them. */
+    REG32(VIN + 0x44) = 0x8000001f;
+    REG32(VIN + 0x48) = 0xf8;
+    REG32(VIN + 0x50) = 0x800;
+    REG32(VIN + 0x54) = 0;
+    for (i = 0x80; i < 0x100; i += 0x10) {
+        REG32(VIN + i) = 0;
+        REG32(VIN + i + 4) = 0;
+        REG32(VIN + i + 8) = 0;
+    }
     REG32(VIN_FC) = 2;
     REG32(VIN_OTHER) = 0;
     REG32(VIN_OTHER + 0x10) = 0x0011;

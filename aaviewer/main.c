@@ -1647,12 +1647,27 @@ static void send_input(u32 what)
 #endif
 }
 
+/* On the 193 the phone is held to a picture every AA_FRAME_MS: until
+ * then after a picture's decoding began the backlog is said to be two,
+ * which holds the bridge's acknowledgement (ACK_HOLD_MS at most), and
+ * the phone sends its next only after it.  Without it a Pixel went up to
+ * 37 a second in the car (2026-11-26), the 193 decoded 18 to 26 (45 ms
+ * each: all its time), the bridge's ring filled and it dropped the
+ * sound (346 messages in three minutes; the sound choppy).  70 ms, some
+ * 14 a second, leaves a third of the time. */
+#ifndef AA_FRAME_MS
+#define AA_FRAME_MS 70
+#endif
+static u32 decoded_at;
+
 /* The pictures read and not yet decoded, said to the bridge at every
  * change and every half second (aalink.h, "backlog"). */
 static void say_backlog(void)
 {
     static u32 said = 0xffffffff, at;
     u32 n = ndone > 255 ? 255 : (u32)ndone;
+    if (ON_193 && AA_FRAME_MS && n < 2 && millis() - decoded_at < AA_FRAME_MS)
+        n = 2;
     if (n == said && millis() - at < 500)
         return;
     said = n;
@@ -1907,8 +1922,10 @@ static void decode_done(void)
             done_pop();
         }
         if (ndone) {
-            if (done[0].type == AALINK_PICTURE)
+            if (done[0].type == AALINK_PICTURE) {
                 pictures++;
+                decoded_at = millis();
+            }
             /* Shown only when no newer picture is waiting: every one has
              * to be decoded (the next is made of it), but showing one
              * that is replaced at once is 40 ms for nothing. */
@@ -2258,8 +2275,10 @@ int main(void)
                  * decodes all and draws the last.  The 192 keeps one a
                  * round, for the sound. */
                 if (ON_193)
-                    while (ndone && !dead)
+                    while (ndone && !dead) {
                         decode_done();
+                        sound_pump();
+                    }
                 else
                     decode_done();
                 say_backlog();
