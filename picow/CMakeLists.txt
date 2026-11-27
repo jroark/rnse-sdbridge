@@ -1,0 +1,66 @@
+# The RP2350B-Plus-W's firmware (picow/build.sh): Wi-Fi and Bluetooth on
+# its CYW43439, the sources shared with the RP2040 bridge in ../src.
+cmake_minimum_required(VERSION 3.13)
+set(PICO_BOARD waveshare_rp2350b_plus_w)
+set(PICO_BOARD_HEADER_DIRS ${CMAKE_CURRENT_LIST_DIR}/boards)
+set(PICO_PLATFORM rp2350-arm-s)
+include(${PICO_SDK_PATH}/pico_sdk_init.cmake)
+project(picow C CXX ASM)
+pico_sdk_init()
+
+if (NOT SYS_KHZ)
+    set(SYS_KHZ 200000)
+endif()
+add_compile_definitions(SYS_KHZ=${SYS_KHZ})
+# The CYW43's SPI clock is half the PIO's: at most 50 MHz, so the PIO at
+# up to 100 MHz (sys / div).
+math(EXPR CYW43_DIV "(${SYS_KHZ} + 99999) / 100000")
+add_compile_definitions(CYW43_PIO_CLOCK_DIV_INT=${CYW43_DIV} CYW43_PIO_CLOCK_DIV_FRAC8=0)
+
+set(SRC ${CMAKE_CURRENT_LIST_DIR}/../src)
+
+add_executable(picoprobe probe.c plog.c ${SRC}/btstart.c ${SRC}/aawifi.c ${SRC}/dhcpd.c)
+set_source_files_properties(probe.c PROPERTIES COMPILE_OPTIONS "-include;${CMAKE_CURRENT_LIST_DIR}/plog.h")
+target_include_directories(picoprobe PRIVATE ${CMAKE_CURRENT_LIST_DIR})
+target_compile_options(picoprobe PRIVATE -Wall -Wextra -O2)
+target_compile_definitions(picoprobe PRIVATE PICO_STDIO_USB_STDOUT_TIMEOUT_US=1000)
+target_link_libraries(picoprobe pico_stdlib hardware_vreg
+    pico_cyw43_arch_lwip_threadsafe_background pico_btstack_classic pico_btstack_cyw43)
+pico_enable_stdio_usb(picoprobe 1)
+pico_enable_stdio_uart(picoprobe 1)
+pico_add_extra_outputs(picoprobe)
+
+# The bridge whole (picow/aabridge.c): PICOAA.UF2, only when the build has
+# a certificate and key (AA_CERT_HEADER, made by pem2c.py under work/).
+# The card's side as SDLINK's: in RAM (BRIDGE_RAM, no jump tables or
+# library calls in its loops); no default alarm pool and no USB serial,
+# whose interrupts would be on core 0, the command line's.  The log is
+# on UART0 (GP0) and at http://192.168.4.1/.
+if (NOT AA_MAX_UNACKED)
+    set(AA_MAX_UNACKED 1)
+endif()
+if (AA_CERT_HEADER)
+    get_filename_component(AA_CERT_DIR ${AA_CERT_HEADER} DIRECTORY)
+    # (mbedTLS's settings from ../src, found by name, without the rest of
+    # ../src, whose tusb_config.h is a USB host's.)
+    configure_file(${SRC}/mbedtls_config.h ${CMAKE_CURRENT_BINARY_DIR}/mbedtls/mbedtls_config.h COPYONLY)
+    set(AA_OWN ${CMAKE_CURRENT_LIST_DIR}/aabridge.c ${CMAKE_CURRENT_LIST_DIR}/plog.c ${SRC}/card.c ${SRC}/volume.c ${SRC}/crc.c ${SRC}/aastream.c
+        ${SRC}/aa_feed.c ${SRC}/aa_streamsink.c ${SRC}/aa_session.c ${SRC}/aa_tls.c ${SRC}/aa_hu.c ${SRC}/aap.c
+        ${SRC}/btstart.c ${SRC}/aawifi.c ${SRC}/dhcpd.c)
+    add_executable(picoaa ${AA_OWN})
+    pico_generate_pio_header(picoaa ${SRC}/sd.pio OUTPUT_DIR ${CMAKE_CURRENT_BINARY_DIR}/aa)
+    target_include_directories(picoaa PRIVATE ${CMAKE_CURRENT_LIST_DIR} ${AA_CERT_DIR} ${CMAKE_CURRENT_BINARY_DIR}/mbedtls)
+    target_compile_options(picoaa PRIVATE -Wall -Wextra -O2)
+    set_source_files_properties(${AA_OWN} PROPERTIES COMPILE_OPTIONS "-include;${CMAKE_CURRENT_LIST_DIR}/plog.h")
+    set_source_files_properties(${SRC}/card.c ${SRC}/volume.c ${SRC}/crc.c ${SRC}/aastream.c
+        PROPERTIES COMPILE_OPTIONS "-include;${CMAKE_CURRENT_LIST_DIR}/plog.h;-fno-jump-tables;-fno-tree-loop-distribute-patterns")
+    target_compile_definitions(picoaa PRIVATE AAP_MESSAGE_MAX=8192 AA_TLS_OUT_BUF=4096 MBEDTLS_SSL_OUT_CONTENT_LEN=4096
+        AA_MAX_UNACKED=${AA_MAX_UNACKED} VOLUME_PROGRAM_ROOM=512
+        "BRIDGE_RAM=__attribute__((section(\".time_critical.bridge\")))"
+        PICO_TIME_DEFAULT_ALARM_POOL_DISABLED=1 CYW43_LWIP=1)
+    target_link_libraries(picoaa pico_stdlib pico_multicore pico_flash pico_rand hardware_pio hardware_dma hardware_vreg
+        pico_mbedtls pico_cyw43_arch_lwip_poll pico_btstack_classic pico_btstack_cyw43)
+    pico_enable_stdio_usb(picoaa 0)
+    pico_enable_stdio_uart(picoaa 1)
+    pico_add_extra_outputs(picoaa)
+endif()

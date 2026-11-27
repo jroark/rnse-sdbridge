@@ -14,6 +14,9 @@ src=$here/../src
 mkdir -p "$here/../work"
 ${CC:-cc} -O2 -Wall -Wextra -o "$here/../work/host" "$here/host.c" "$src/card.c" "$src/volume.c" "$src/crc.c" "$src/aap.c" "$src/aastream.c"
 "$here/../work/host"
+# Wireless Android Auto's start messages (src/aawifi.c), byte for byte.
+${CC:-cc} -O2 -Wall -Wextra -I"$src" -o "$here/../work/aawifi_host" "$here/aawifi_host.c" "$src/aawifi.c"
+"$here/../work/aawifi_host"
 # TLS inside Android Auto's frames (tests/tls_host.c), on the pico-sdk's
 # mbedTLS (sdbridge/build.sh fetches it) and certificates made here, for
 # the test only, by OpenSSL.

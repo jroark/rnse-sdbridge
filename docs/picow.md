@@ -1,0 +1,105 @@
+# The bridge on a Waveshare RP2350B-Plus-W
+
+One board does all of the bridge, with no ESP32: it is the SD card in the unit's slot, the phone's Wi-Fi access point, and wireless Android Auto's start over Bluetooth. An ESP32-S3 can't do that start because it has only Bluetooth LE, so it needed the phone's developer-only "head unit server". The board is an RP2350B (two Cortex-M33 cores, 520 KB of RAM, three PIO blocks) and a CYW43439 (2.4 GHz Wi-Fi 4 and Bluetooth 5.2, Classic included).
+
+| File | What it is |
+|---|---|
+| `picow/probe.c` → `PICOPROBE.UF2` | The desk probe: Wi-Fi + Bluetooth + TCP throughput, no card, no certificate |
+| `picow/aabridge.c` → `PICOAA.UF2` | The bridge whole: the card as in `src/sdlink.c`, the phone over Wi-Fi as `esp32/main/main.c` did it |
+| `src/btstart.c`, `src/aawifi.c` | The Bluetooth start (BTstack Classic) and its messages (host-tested: `tests/aawifi_host.c`) |
+| `src/dhcpd.c` | The access point's DHCP server (lwIP raw UDP, 8 leases) |
+| `picow/plog.c` | The log: UART0, the unit's log pages (`-DAA_LOG` viewers), and http://192.168.4.1/ |
+| `picow/boards/waveshare_rp2350b_plus_w.h` | The board for the pico-sdk: the CYW43 on GPIO 36-39 |
+
+## How the phone finds it
+
+This is what WirelessAndroidAutoDongle does, read from its source:
+
+1. The board is discoverable as **"RNS-E AA xx:xx:xx:xx:xx:xx"**, a car-audio device. Pairing needs no PIN (Secure Simple Pairing, "just works"). It registers two Bluetooth records: a headset (HSP HS, RFCOMM channel 2), and "AA Wireless", UUID `4de17a00-52cb-11e6-bdf4-0800200c9a66` on RFCOMM channel 8.
+2. Every 20 s, until a phone is on TCP, the board connects as a headset to the first phone it is paired with. That is what makes the phone look for the head unit's AA service.
+3. The phone opens channel 8. The board sends **WifiStartRequest** (192.168.4.1, port 5288). The phone asks with **WifiInfoRequest**, and the board answers with **WifiInfoResponse**: `rnse-aa`, the key, the access point's BSSID, WPA2-Personal, dynamic. The phone's WifiStartResponse and WifiConnectStatus are logged.
+   - Each message is `[payload length: 16 bits big-endian][id: 16 bits][protobuf]`.
+4. The phone joins `rnse-aa`, gets 192.168.4.16 or later by DHCP, and connects to **192.168.4.1:5288**. The board, as the head unit, starts the session: the version request, then TLS with the head unit's certificate. From there it is the same session as SDLINK's and the S3's (`src/aa_feed.c`).
+
+A new connection from the phone replaces the old one. A connection with nothing from the phone for 6 s is given up.
+
+## Wiring
+
+The card's three lines are the same GPIOs as the RP2040's (`docs/sdbridge.md`, "Wiring"), on the board's header:
+
+| SD card contact | Signal | RP2350B-Plus-W |
+|---|---|---|
+| 5 | CLK | GP2, through 100 ohms |
+| 2 | CMD | GP3, through 100 ohms |
+| 7 | DAT0 | GP4, through 100 ohms |
+| 3, 6 | VSS | GND |
+| 4 | VDD | see below |
+
+- GP0 is the log, UART0 TX at 115200 baud: a USB-serial adapter's RX and GND.
+- In `PICOAA.UF2` the USB-C port gives no serial port. USB serial needs interrupts on core 0, which is the card's command line.
+- GP23 is the LED:
+  - a slow blink while waiting;
+  - a fast blink while the session runs;
+  - steady on while the unit reads pictures.
+
+**Power**
+
+- **On the desk:** use the USB-C port, with the slot's VDD **not connected**, as with the RP2040.
+- **In the car:** the S3 ran from the slot's 3.3 V. If this board does the same, feed the slot's 3.3 V into the board's **3V3** pin, tie **3V3_En** to GND so the board's own regulator (ME6217, from VSYS) is off, and leave USB unplugged. Two supplies tied together fight.
+- **Current:** measure it with Wi-Fi and Bluetooth up before the car. The CYW43's transmit peaks are a few hundred mA.
+
+## Building and flashing
+
+```sh
+picow/build.sh                                       # out/picow/PICOPROBE.UF2
+AA_CERT=~/rnse-hu-cert/headunit.crt AA_KEY=~/rnse-hu-cert/headunit.key picow/build.sh   # + PICOAA.UF2
+```
+
+- The SDK is `work/pico-sdk`, as `build.sh` pins it. `picow/build.sh` initialises its `cyw43-driver`, `lwip` and `btstack` submodules if they are empty.
+- `SYS_KHZ` defaults to 200000. The CYW43's SPI runs at sys / 4 at most: 50 MHz at 200 MHz.
+- `AA_MAX_UNACKED` works as in `build.sh`.
+- To flash: hold BOOT while plugging in the USB-C, then copy the UF2 onto the **RP2350** drive.
+
+## On the desk, in this order
+
+**1. The probe (`PICOPROBE.UF2`).**
+
+1. Open the USB serial port (`/dev/cu.usbmodem…`, 115200) or GP0.
+2. Join the Mac to `rnse-aa` (key `rnsetest1234`).
+3. Run:
+
+   ```sh
+   python3 -I picow/tcptest.py send 20     # Mac -> board, the phone's direction (port 5001)
+   python3 -I picow/tcptest.py recv 20     # board -> Mac (port 5002)
+   ```
+
+The bridge needs ≥ 800 KB/s in the "send" direction while Bluetooth is on. Video peaks were ~635 KB/s on the S3, and the 193's 70 ms pacing needs less.
+
+Then pair the phone with "RNS-E AA" and turn on wireless Android Auto in its settings. The probe does the whole Bluetooth start, and the log shows:
+
+```
+bt: the phone … opens the AA channel
+bt: -> WifiStartRequest 192.168.4.1:5288
+bt: <- 2 …   bt: -> WifiInfoResponse …
+tcp: the phone connected to 5288
+tcp: the phone's first bytes: …
+```
+
+The probe has no session, so the phone gives up after a while. That is expected. Its log is also at http://192.168.4.1/.
+
+**2. The bridge (`PICOAA.UF2`), no unit:** the same start, then the session: "the phone connected from 192.168.4.x", "the session runs", and a line a second with video fps and TCP KB/s.
+
+**3. The bridge in a slot:** as SDLINK or the S3: the viewer from the slot-1 card (AACAR.BIN), the board's card in the other slot.
+
+## Things to know
+
+- **Flash writes and core 0.** BTstack writes the pairing keys to the last two sectors of the flash. The pico-sdk's default way to write flash safely stops the other core, and core 0 is the card's command line with no interrupts, so it can't be stopped. `aabridge.c` therefore replaces `get_flash_safety_helper` and only turns off core 1's interrupts.
+  - This is safe because core 0 runs from RAM. I checked this in the linked ELF by walking the call graph from `command_loop` and looking for flash addresses in its literal pools.
+  - Two functions are still in flash: `crc_init` and `registers` (reached from `card_reset`). They run only once, in `main`, before core 1 starts (`card_reset`'s `done`).
+  - While a key is written, the card's data side stops for the erase (tens of ms). **Pair on the desk, not with the unit reading.**
+- **The ring is 384 blocks (192 KB)**, against the RP2040's 128 and the S3's 1024; the heap is ~77 KB, against the RP2040's 61 KB. `arm-none-eabi-size` is printed by the build.
+- **The log ring keeps 64 pages** (31 KB) of the 256 that `aalink.h` numbers. Older pages read as empty.
+- **2.4 GHz only.** The Pixel ran sessions over the S3's 2.4 GHz access point, but some phones may want 5 GHz for wireless AA.
+- **Headset links.** If the car has its own Bluetooth phone module, the phone holds two hands-free/headset links.
+- **RP2350 erratum E9:** inputs left floating can sit at ~2 V. GP5-GP7 (DAT1-DAT3) are inputs without pulls, as on the RP2040, and nothing reads them.
+- **BTstack's licence** (the SDK's `pico_btstack/LICENSE.RP`) covers products that use or are derived from Raspberry Pi's Pico W / Pico 2 W / **RM2**. This board carries the RM2 ("Raspberry Pi Radio Module 2"), so it is covered. Check the licence again before anything is made public.
