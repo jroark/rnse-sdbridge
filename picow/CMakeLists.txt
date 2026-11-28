@@ -64,3 +64,24 @@ if (AA_CERT_HEADER)
     pico_enable_stdio_uart(picoaa 1)
     pico_add_extra_outputs(picoaa)
 endif()
+
+# The same on the desk (PICOAADESK.UF2): the log on the USB-C port's
+# serial too, with the default alarm pool, and the phone's messages
+# counted and dropped instead of going into the stream (no unit needed).
+# USB serial's interrupts are on core 0 then, the card's command line:
+# never in a slot.
+if (AA_CERT_HEADER)
+    add_executable(picoaadesk ${AA_OWN})
+    pico_generate_pio_header(picoaadesk ${SRC}/sd.pio OUTPUT_DIR ${CMAKE_CURRENT_BINARY_DIR}/aadesk)
+    target_include_directories(picoaadesk PRIVATE ${CMAKE_CURRENT_LIST_DIR} ${AA_CERT_DIR} ${CMAKE_CURRENT_BINARY_DIR}/mbedtls)
+    target_compile_options(picoaadesk PRIVATE -Wall -Wextra -O2)
+    target_compile_definitions(picoaadesk PRIVATE AAP_MESSAGE_MAX=8192 AA_TLS_OUT_BUF=4096 MBEDTLS_SSL_OUT_CONTENT_LEN=4096
+        AA_MAX_UNACKED=${AA_MAX_UNACKED} VOLUME_PROGRAM_ROOM=512
+        "BRIDGE_RAM=__attribute__((section(\".time_critical.bridge\")))"
+        CYW43_LWIP=1 PICOAA_DESK=1 PICO_STDIO_USB_STDOUT_TIMEOUT_US=1000)
+    target_link_libraries(picoaadesk pico_stdlib pico_multicore pico_flash pico_rand hardware_pio hardware_dma hardware_vreg
+        pico_mbedtls pico_cyw43_arch_lwip_poll pico_btstack_classic pico_btstack_cyw43)
+    pico_enable_stdio_usb(picoaadesk 1)
+    pico_enable_stdio_uart(picoaadesk 1)
+    pico_add_extra_outputs(picoaadesk)
+endif()

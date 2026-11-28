@@ -57,7 +57,10 @@ static void on_frame(unsigned id, const uint8_t *p, size_t n)
     char text[160];
     last_id = id;
     aawifi_describe(p, n, text, sizeof text);
-    printf("bt: <- %u (%u bytes): %s\n", id, (unsigned)n, text);
+    printf("bt: <- %u (%u bytes): %s [", id, (unsigned)n, text);
+    for (size_t i = 0; i < n && i < 48; i++)
+        printf("%s%02x", i ? " " : "", p[i]);
+    printf("]\n");
     switch (id) {
     case AAWIFI_INFO_REQUEST:
         send_info_response();

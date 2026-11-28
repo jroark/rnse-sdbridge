@@ -5,7 +5,8 @@
 #
 # PICOPROBE.UF2, the desk probe (picow/probe.c); with AA_CERT=CERT.pem
 # AA_KEY=KEY.pem (both outside the repository) also PICOAA.UF2, the
-# bridge whole (picow/aabridge.c).  Copy a UF2 onto the
+# bridge whole (picow/aabridge.c), and PICOAADESK.UF2, the same with its
+# log on the USB-C port's serial too (the desk only, never in a slot).  Copy a UF2 onto the
 # board's USB drive (hold BOOT while plugging it in: RP2350).  The SDK is
 # the one sdbridge's build.sh checks out (work/pico-sdk), with its
 # cyw43-driver, lwip and btstack submodules; SYS_KHZ=N as there (200 MHz).
@@ -38,9 +39,10 @@ cp "$work/build-picow/picoprobe.elf" "$out/picoprobe.elf"
 if [ -n "$AA_CERT" ]; then
     cp "$work/build-picow/picoaa.uf2" "$out/PICOAA.UF2"
     cp "$work/build-picow/picoaa.elf" "$out/picoaa.elf"
+    cp "$work/build-picow/picoaadesk.uf2" "$out/PICOAADESK.UF2"
     arm-none-eabi-size "$work/build-picow/picoprobe.elf" "$work/build-picow/picoaa.elf" | sed "s|$work/build-picow/||"
 else
-    rm -f "$out/PICOAA.UF2" "$out/picoaa.elf"
+    rm -f "$out/PICOAA.UF2" "$out/picoaa.elf" "$out/PICOAADESK.UF2"
     arm-none-eabi-size "$work/build-picow/picoprobe.elf" | sed "s|$work/build-picow/||"
 fi
 ls -l "$out"/*.UF2

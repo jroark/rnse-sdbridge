@@ -179,10 +179,22 @@ int main(void)
         next = delayed_by_ms(next, 1000);
         uint32_t i = sink.bytes, o = source.bytes, ph = phone.bytes;
         struct btstart_stats b;
+        static int last_stas = -1;
+        uint8_t macs[4 * 6];
+        int stas = 4;
         cyw43_arch_lwip_begin();
         btstart_stats(&b);
+        cyw43_wifi_ap_get_stas(&cyw43_state, &stas, macs);
         cyw43_arch_lwip_end();
-        printf("t %d: in %lu KB/s, out %lu KB/s, phone %lu KB/s (%lu in all); bt paired %d hs %d aa %d starts %d last %u\n", t,
+        if (stas != last_stas) {
+            printf("wifi: %d device%s on", stas, stas == 1 ? "" : "s");
+            for (int k = 0; k < stas && k < 4; k++)
+                printf(" %02x:%02x:%02x:%02x:%02x:%02x", macs[6 * k], macs[6 * k + 1], macs[6 * k + 2], macs[6 * k + 3],
+                    macs[6 * k + 4], macs[6 * k + 5]);
+            printf("\n");
+            last_stas = stas;
+        }
+        printf("t %d: wifi %d on; in %lu KB/s, out %lu KB/s, phone %lu KB/s (%lu in all); bt paired %d hs %d aa %d starts %d last %u\n", t, stas,
             (unsigned long)((i - last_in) / 1024), (unsigned long)((o - last_out) / 1024), (unsigned long)((ph - last_phone) / 1024),
             (unsigned long)ph, b.paired, b.hsp_up, b.aa_up, b.starts, b.last_id);
         last_in = i, last_out = o, last_phone = ph;

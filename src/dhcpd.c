@@ -1,5 +1,6 @@
 /* src/dhcpd.h: DISCOVER answered with an OFFER, REQUEST with an ACK (or a
  * NAK for an address we did not give), nothing else. */
+#include <stdio.h>
 #include <string.h>
 #include "lwip/udp.h"
 #include "lwip/pbuf.h"
@@ -118,7 +119,9 @@ static void on_packet(void *arg, struct udp_pcb *u, struct pbuf *p, const ip_add
     ip4_addr_t a;
     IP4_ADDR(&a, 0, 0, 0, FIRST + i);
     uint32_t yi = mine | (a.addr & ~netmask.addr);
+    const uint8_t *mac = m + CHADDR;
     if (t[2] == 1) {  /* DISCOVER */
+        printf("dhcp: %02x:%02x:%02x:%02x:%02x:%02x asks, offered .%u\n", mac[0], mac[1], mac[2], mac[3], mac[4], mac[5], FIRST + i);
         reply(m, 2, yi);
     } else if (t[2] == 3) {  /* REQUEST */
         const uint8_t *r = option(m, n, 50);
@@ -127,6 +130,8 @@ static void on_packet(void *arg, struct udp_pcb *u, struct pbuf *p, const ip_add
             memcpy(&want, r + 2, 4);
         else
             memcpy(&want, m + CIADDR, 4);
+        printf("dhcp: %02x:%02x:%02x:%02x:%02x:%02x requests, %s\n", mac[0], mac[1], mac[2], mac[3], mac[4], mac[5],
+            want == yi ? "acknowledged" : "refused (not the address it was given)");
         reply(m, want == yi ? 5 : 6, yi);
     }
 }

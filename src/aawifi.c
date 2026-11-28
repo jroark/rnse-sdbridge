@@ -75,14 +75,15 @@ size_t aawifi_frame(const uint8_t *p, size_t n, unsigned *id, const uint8_t **bo
     return len + 4;
 }
 
-static int get_varint(const uint8_t **pp, const uint8_t *e, uint32_t *v)
+/* (Up to 10 bytes: a negative int32 is sent as 64 bits.) */
+static int get_varint(const uint8_t **pp, const uint8_t *e, uint64_t *v)
 {
     const uint8_t *p = *pp;
-    uint32_t x = 0;
+    uint64_t x = 0;
     int s = 0;
-    while (p < e && s < 35) {
+    while (p < e && s < 70) {
         uint8_t b = *p++;
-        x |= (uint32_t)(b & 0x7f) << s;
+        x |= (uint64_t)(b & 0x7f) << s;
         s += 7;
         if (!(b & 0x80)) {
             *v = x;
@@ -100,16 +101,19 @@ void aawifi_describe(const uint8_t *p, size_t n, char *out, size_t room)
     if (room)
         out[0] = 0;
     while (p < e && at + 1 < room) {
-        uint32_t key, v;
+        uint64_t key, v;
         int k;
         if (get_varint(&p, e, &key))
             break;
         if ((key & 7) == 0) {
             if (get_varint(&p, e, &v))
                 break;
-            k = snprintf(out + at, room - at, "%s%lu=%lu", at ? " " : "", (unsigned long)(key >> 3), (unsigned long)v);
+            if (v >> 31) /* an int32 below 0 */
+                k = snprintf(out + at, room - at, "%s%lu=%ld", at ? " " : "", (unsigned long)(key >> 3), (long)(int32_t)(uint32_t)v);
+            else
+                k = snprintf(out + at, room - at, "%s%lu=%lu", at ? " " : "", (unsigned long)(key >> 3), (unsigned long)v);
         } else if ((key & 7) == 2) {
-            if (get_varint(&p, e, &v) || v > (uint32_t)(e - p))
+            if (get_varint(&p, e, &v) || v > (uint64_t)(e - p))
                 break;
             k = snprintf(out + at, room - at, "%s%lu='%.*s'", at ? " " : "", (unsigned long)(key >> 3), (int)v, (const char *)p);
             p += v;

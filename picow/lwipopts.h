@@ -31,7 +31,10 @@
 #define LWIP_NETIF_LINK_CALLBACK 1
 #define LWIP_NETIF_HOSTNAME 1
 #define LWIP_NETIF_TX_SINGLE_PBUF 1
-#define LWIP_DHCP 0
+/* (Not for a client of ours: with LWIP_DHCP 0, lwIP drops every packet
+ * from 0.0.0.0, which is where a DHCP request comes from, and the phone
+ * joined, waited ten seconds and left; src/dhcpd.c never heard it.) */
+#define LWIP_DHCP 1
 #define LWIP_IPV4 1
 #define LWIP_IPV6 0
 #define LWIP_DNS 0

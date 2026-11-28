@@ -68,6 +68,15 @@ int main(void)
     else
         printf("ok   described: %s\n", text);
 
+    /* The phone's WifiConnectStatus on the desk, 2026-11-28: status -11,
+     * an int32 sent as ten bytes. */
+    static const uint8_t status[] = {0x08, 0xf5, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01};
+    aawifi_describe(status, sizeof status, text, sizeof text);
+    if (strcmp(text, "1=-11"))
+        fails++, printf("FAIL a negative status: %s\n", text);
+    else
+        printf("ok   a negative status: %s\n", text);
+
     printf("%s\n", fails ? "aawifi: FAILED" : "aawifi: all passed");
     return fails != 0;
 }

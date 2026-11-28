@@ -5,6 +5,7 @@ One board does all of the bridge, with no ESP32: it is the SD card in the unit's
 | File | What it is |
 |---|---|
 | `picow/probe.c` → `PICOPROBE.UF2` | The desk probe: Wi-Fi + Bluetooth + TCP throughput, no card, no certificate |
+| `picow/aabridge.c` → `PICOAADESK.UF2` | The bridge for the desk: its log also on the USB-C serial port, and the phone's messages counted and dropped, so no unit is needed. Never in a slot: USB serial puts interrupts on the card's core |
 | `picow/aabridge.c` → `PICOAA.UF2` | The bridge whole: the card as in `src/sdlink.c`, the phone over Wi-Fi as `esp32/main/main.c` did it |
 | `src/btstart.c`, `src/aawifi.c` | The Bluetooth start (BTstack Classic) and its messages (host-tested: `tests/aawifi_host.c`) |
 | `src/dhcpd.c` | The access point's DHCP server (lwIP raw UDP, 8 leases) |
@@ -90,6 +91,19 @@ The probe has no session, so the phone gives up after a while. That is expected.
 **2. The bridge (`PICOAA.UF2`), no unit:** the same start, then the session: "the phone connected from 192.168.4.x", "the session runs", and a line a second with video fps and TCP KB/s.
 
 **3. The bridge in a slot:** as SDLINK or the S3: the viewer from the slot-1 card (AACAR.BIN), the board's card in the other slot.
+
+## Desk results, 2026-11-28 (Pixel 11 Pro XL)
+
+- **Probe:** the phone was already paired. It took the headset link, opened the AA channel and got the Wi-Fi details; its WifiStartResponse is status 0.
+  - The first runs failed. The phone joined `rnse-aa`, waited ~10 s, and left with WifiConnectStatus **−11**.
+  - Cause: with `LWIP_DHCP 0`, lwIP drops every packet from 0.0.0.0, so the DHCP server never heard the phone. `picow/lwipopts.h` now has `LWIP_DHCP 1`.
+  - After the fix: DHCP gave .16, WifiConnectStatus was 0, and the phone connected to 5288.
+- **`PICOAADESK.UF2`:**
+  - The phone came back by itself after the flash: headset, start, Wi-Fi, TCP.
+  - Version 1.7, then TLS ECDHE-RSA-AES128-GCM (the RSA step took 737 ms), then every channel open.
+  - Over 70 s: video 22–30 fps (30 most of the time), TCP up to 500 KB/s, decrypting ≤ 33 %, sound 184–208 KB/s, nothing dropped, no reconnects. That is the S3's desk figures (28–31 fps, up to 635 KB/s).
+  - Logs are in `work/picow-logs/` (not committed).
+- **Before the desk sink:** the stream filled, because pictures wait for the unit. The bridge held the phone back, and the old "nothing for 6 s" rule then closed the link. That rule now ignores silence while the phone's bytes wait for room. A dead link is found by TCP keepalive (3 s idle, 3 probes 1 s apart).
 
 ## Things to know
 

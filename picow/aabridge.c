@@ -345,6 +345,7 @@ static err_t on_recv(void *arg, struct tcp_pcb *pcb, struct pbuf *p, err_t err)
     if (pcb != link_pcb || qh - qt == QN)
         return ERR_MEM; /* (lwIP keeps it and offers it again) */
     q[qh++ % QN] = p;
+    heard_us = time_us_64();
     return ERR_OK;
 }
 
@@ -463,7 +464,6 @@ static void phone_bytes(void)
         }
         if (seg->len) {
             link_bytes += seg->len;
-            heard_us = time_us_64();
             aa_feed_give(&feed, seg->payload, seg->len);
             return;
         }
@@ -517,6 +517,34 @@ static int reading(void *ctx)
     (void)ctx;
     return time_us_32() - last_window_read < 1000000;
 }
+
+#if PICOAA_DESK
+/* On the desk, with no unit to read the stream: the phone's messages
+ * counted and dropped, each picture "out" as soon as it ends, so the
+ * phone keeps sending (as the S3's desk tests had it). */
+static uint32_t desk_videos, desk_bytes[AA_FEED_CHANNELS];
+static uint32_t desk_room(void *ctx) { (void)ctx; return 1u << 20; }
+static void desk_begin(void *ctx, int ch, int type, int key) { (void)ctx, (void)ch, (void)type, (void)key; }
+static uint32_t desk_add(void *ctx, int ch, const uint8_t *p, uint32_t n)
+{
+    (void)ctx, (void)p;
+    if (ch >= 0 && ch < AA_FEED_CHANNELS)
+        desk_bytes[ch] += n;
+    return n;
+}
+static void desk_end(void *ctx, int ch) { (void)ctx; if (ch == 0) desk_videos++; }
+static uint32_t desk_videos_out(void *ctx) { (void)ctx; return desk_videos; }
+static uint32_t desk_key_asked(void *ctx) { (void)ctx; return 0; }
+static int desk_input_take(void *ctx, uint16_t *code) { (void)ctx, (void)code; return 0; }
+static int desk_reading(void *ctx) { (void)ctx; return 1; }
+static void desk_phone(void *ctx, int up, int w, int h)
+{
+    (void)ctx;
+    if (up)
+        desk_videos = 0;
+    printf("desk sink: the phone %s (%dx%d)\n", up ? "up" : "gone", w, h);
+}
+#endif
 
 static void on_event(void *ctx, int event)
 {
@@ -672,7 +700,9 @@ static void core1(void)
                 link_down("the phone closed the connection");
             else if (feed.ses.state == AA_S_FAILED)
                 link_down("the session failed: the connection is closed");
-            else if (time_us_64() - heard_us > 6000000)
+            /* (Not while its bytes wait for room in the stream: then the
+             * phone is held back, by us.) */
+            else if (qt == qh && aa_feed_idle(&feed) && time_us_64() - heard_us > 6000000)
                 link_down("nothing from the phone for 6 s: the connection is given up");
         }
         phone_bytes();
@@ -742,6 +772,9 @@ int main(void)
     sleep_ms(2);
     set_sys_clock_khz(SYS_KHZ, true);
     stdio_init_all();
+#if PICOAA_DESK
+    sleep_ms(1500); /* (time to open the USB serial port) */
+#endif
     gpio_init(LED_PIN);
     gpio_set_dir(LED_PIN, GPIO_OUT);
     plog_init();
@@ -753,6 +786,10 @@ int main(void)
         struct aa_sink sink;
         aa_streamsink_init(&streamsink, &stream, reading, NULL);
         aa_streamsink_sink(&streamsink, &sink);
+#if PICOAA_DESK
+        sink = (struct aa_sink){ NULL, desk_room, desk_begin, desk_add, desk_end, desk_videos_out, desk_key_asked,
+                                 desk_input_take, desk_reading, desk_phone };
+#endif
         feed.event = on_event;
         aa_feed_init(&feed, link_send, link_us, NULL, &cert, AA_MAX_UNACKED, &sink);
     }
