@@ -256,9 +256,29 @@ void btstart_init(const char *name, const struct btstart_wifi *w)
     hci_power_control(HCI_POWER_ON);
 }
 
+/* A session that ended leaves the phone's headset link and AA channel
+ * open, and the phone does not start again over them (bench 193,
+ * 2026-11-28: "the phone closed the connection", then nothing): both are
+ * closed here and the phone is called again soon, which starts it anew,
+ * as WirelessAndroidAutoDongle starts its Bluetooth over after each
+ * session. */
+#define AGAIN_MS 3000
+
 void btstart_session(int up)
 {
+    int was = session_up;
     session_up = up;
+    if (!was || up)
+        return;
+    printf("bt: the session ended: the AA channel and the headset link are closed, the phone called again in %u s\n",
+        AGAIN_MS / 1000);
+    if (aa_cid)
+        rfcomm_disconnect(aa_cid);
+    if (hsp_up)
+        hsp_hs_disconnect();
+    btstack_run_loop_remove_timer(&retry);
+    btstack_run_loop_set_timer(&retry, AGAIN_MS);
+    btstack_run_loop_add_timer(&retry);
 }
 
 void btstart_stats(struct btstart_stats *s)
