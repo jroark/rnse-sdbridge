@@ -57,7 +57,7 @@ AA_CERT=~/rnse-hu-cert/headunit.crt AA_KEY=~/rnse-hu-cert/headunit.key picow/bui
 ```
 
 - The SDK is `work/pico-sdk`, as `build.sh` pins it. `picow/build.sh` initialises its `cyw43-driver`, `lwip` and `btstack` submodules if they are empty.
-- `SYS_KHZ` defaults to 200000. The CYW43's SPI runs at sys / 4 at most: 50 MHz at 200 MHz.
+- `SYS_KHZ` defaults to 200000. The CYW43's SPI is kept at or below the SDK's default of 37.5 MHz: 33 MHz at 200 MHz. At 50 MHz, the chip's limit, the bus failed after ~10 minutes in a slot (see "First run in a slot").
 - `AA_MAX_UNACKED` works as in `build.sh`.
 - To flash: hold BOOT while plugging in the USB-C, then copy the UF2 onto the **RP2350** drive.
 
@@ -115,6 +115,9 @@ Wiring, drawn: the "Pico W bridge wiring" page (claude.ai artifact), from the ta
 - The unit read the board as a card: 445–594 KB/s out, slowest answer 42 host clocks, no bad CRC.
 - Video 11–26 pictures/s (mean 18.7 over the first 27 s), TCP up to 552 KB/s, decrypting ≤ 38 %, sound 176–238 KB/s with nothing dropped, 0 pauses, the unit at most one picture behind.
 - Logs: `work/picow-logs/slot-2026-11-28.log`, CAN `work/picow-logs/can-slot-2026-11-28.log`.
+- **After 9 min 45 s at 25–33 fps, the CYW43's bus failed:** two `[CYW43] error: hdr mismatch`, then `STALL … timeout` / `send_ethernet failed` on every send. Wi-Fi was dead for good while Bluetooth and the card kept working. The phone then showed "To continue select Android Auto on your vehicle screen" (Bluetooth start, no Wi-Fi), and the user saw the unit lock up.
+  - Its SPI was at 50 MHz (200 MHz / div 2 / 2), the chip's limit. It is now div 3, 33 MHz (commit after c078469).
+  - After the reflash, the phone and the unit both came back by themselves.
 
 ## Things to know
 

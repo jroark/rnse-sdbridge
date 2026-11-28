@@ -12,9 +12,12 @@ if (NOT SYS_KHZ)
     set(SYS_KHZ 200000)
 endif()
 add_compile_definitions(SYS_KHZ=${SYS_KHZ})
-# The CYW43's SPI clock is half the PIO's: at most 50 MHz, so the PIO at
-# up to 100 MHz (sys / div).
-math(EXPR CYW43_DIV "(${SYS_KHZ} + 99999) / 100000")
+# The CYW43's SPI clock is half the PIO's (sys / div / 2).  Kept at or
+# below the SDK's own default, 37.5 MHz (150 MHz / 4): at 200 MHz with
+# div 2 it ran at 50 MHz, the chip's limit, and in a slot of the 193,
+# 2026-11-28, after 9 min 45 s of a session the bus's headers came back
+# wrong ("hdr mismatch") and the chip never answered again.  div 3: 33 MHz.
+math(EXPR CYW43_DIV "(${SYS_KHZ} + 74999) / 75000")
 add_compile_definitions(CYW43_PIO_CLOCK_DIV_INT=${CYW43_DIV} CYW43_PIO_CLOCK_DIV_FRAC8=0)
 
 set(SRC ${CMAKE_CURRENT_LIST_DIR}/../src)
