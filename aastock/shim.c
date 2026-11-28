@@ -158,6 +158,11 @@ int sdhi_start(int which)
     return r;
 }
 
+/* When the bridge last gave sectors (0: never, or not since it was
+ * given up for lost): main.c puts the stock screens back in front of a
+ * bridge that has gone silent. */
+static volatile u32 answered_at;
+
 int sdhi_read(u32 sector, void *buf)
 {
     int r;
@@ -165,6 +170,8 @@ int sdhi_read(u32 sector, void *buf)
         return -1;
     r = kit_sdhi_read(sector, buf);
     host_give();
+    if (!r)
+        answered_at = aa_millis() | 1;
     return r;
 }
 
@@ -175,7 +182,17 @@ int sdhi_read_multi(u32 sector, u32 count, void *buf)
         return -1;
     r = kit_sdhi_read_multi(sector, count, buf);
     host_give();
+    if (!r)
+        answered_at = aa_millis() | 1;
     return r;
+}
+
+int aa_bridge_lost(u32 ms)
+{
+    if (!answered_at || aa_millis() - answered_at < ms)
+        return 0;
+    answered_at = 0;
+    return 1;
 }
 
 /* The stock software's own. */

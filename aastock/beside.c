@@ -16,6 +16,7 @@
 #define OURS 4                      /* the plane, 1 to 8 */
 #define STRIDE BESIDE_STRIDE
 #define LINES 496
+#define LOST_MS 3000
 
 static u16 surface[STRIDE * LINES] __attribute__((aligned(32)));
 static u32 front, plane_set;
@@ -96,6 +97,17 @@ void beside_task(void)
 {
     if (front && (REG32(PLANE(OURS) + 0x00) != 0x04000002 || REG32(PLANE(OURS) + 0x20) != PHYS(surface) || REG32(PLANE(OURS) + 0x10) != 800))
         plane_setup();
+    /* A bridge that was read and has gone silent (its power, its
+     * cable): the last picture would stand there for good.  The stock
+     * screens come back, and the next picture brings Android Auto in
+     * front again. */
+    if (aa_bridge_lost(LOST_MS)) {
+        picture = picture_seen = 0;
+        if (front) {
+            say("aastock: nothing from the bridge for %u ms\n", LOST_MS, 0);
+            beside_show(0);
+        }
+    }
     if (picture && !picture_seen) {
         picture_seen = 1;
         if (!front)

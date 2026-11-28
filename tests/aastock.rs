@@ -478,3 +478,70 @@ fn beside_long_media_toggles_and_the_keys_stay_out() {
     assert!(ours(&mut m), "still in front");
     assert!(!console(&m).contains("malloc error"), "{}", console(&m));
 }
+
+/// The disc comes out with Android Auto in front, and a bridge that
+/// dies gives the screen back.  The phone's picture is in front and a
+/// disc is in the drive: the key that opens the display and the one
+/// behind it that ejects the disc are the stock software's as they are
+/// without the program (the display moves as far, the drive is told to
+/// eject as often).  Then the bridge falls silent (its power, its
+/// cable): within a few seconds the stock screens are in front again
+/// and the stock software's keys are its own.
+#[test]
+fn stock_keys_and_eject_with_aa_in_front() {
+    let Some(image) = disc() else { return };
+    if !fw::load_variants(&image).unwrap().iter().any(|v| v.name == "V575" && v.module("OSM").is_some_and(|m| m.version == "V57510AA")) {
+        return;
+    }
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let Some(program) = build_as(true) else { return };
+    let Some(card) = card(&root.join("tests/data/margin.264")) else { return };
+
+    // What the keys do: the display's travel and the drive's ejects.
+    let keys = |m: &mut Machine| {
+        let ms = m.cycles_per_ms();
+        let at = m.display_pos();
+        press(m, "EJECT", 300);
+        assert_eq!(m.run(8_000 * ms), Stop::Budget, "{:?}", m.cpu.fault);
+        let opened = m.display_pos() as i64 - at as i64;
+        press(m, "CD_EJECT", 300);
+        assert_eq!(m.run(8_000 * ms), Stop::Budget, "{:?}", m.cpu.fault);
+        (opened, m.atapi().ejects)
+    };
+
+    // The stock software alone: the same program, no bridge, never in front.
+    let mut alone = started(&image, &program, None);
+    alone.atapi().load(image.clone());
+    let ms = alone.cycles_per_ms();
+    assert_eq!(alone.run(60_000 * ms), Stop::Budget, "{:?}", alone.cpu.fault);
+    let stock = alone.render().2;
+    assert_eq!(alone.atapi().ejects, 0, "ejected by itself");
+    let want = keys(&mut alone);
+    assert!(want.0 != 0 && want.1 >= 1, "the stock software alone: display {} and ejects {}", want.0, want.1);
+
+    let mut m = started(&image, &program, Some(card));
+    m.cpu.io.navi.as_mut().unwrap().sdhi.undetected[0] = true;
+    m.atapi().load(image.clone());
+    assert_eq!(m.run(60_000 * ms), Stop::Budget, "{:?}: {}", m.cpu.fault, console(&m));
+    assert!(console(&m).contains("aastock: Android Auto in front"), "{}", console(&m));
+    assert!(m.render().2 != stock, "the phone's picture is not on the screen");
+    assert_eq!(m.atapi().ejects, 0, "ejected by itself");
+    let got = keys(&mut m);
+    println!("display and ejects: alone {:?}, Android Auto in front {:?}", want, got);
+    assert_eq!(got, want, "the display's travel and the ejects, with Android Auto in front and without");
+    assert!(!console(&m).contains("aastock: the stock screens in front"), "it left the front for a key: {}", console(&m));
+
+    // The display closed again (the stock software's key), then the bridge gone.
+    press(&mut m, "EJECT", 300);
+    assert_eq!(m.run(8_000 * ms), Stop::Budget, "{:?}", m.cpu.fault);
+    m.cpu.io.navi.as_mut().unwrap().sdhi.cards[0] = None;
+    assert_eq!(m.run(8_000 * ms), Stop::Budget, "{:?}: {}", m.cpu.fault, console(&m));
+    let text = console(&m);
+    assert!(text.contains("aastock: nothing from the bridge"), "{}", text);
+    assert!(text.contains("aastock: the stock screens in front"), "{}", text);
+    let back = m.render().2;
+    press(&mut m, "SETUP", 300);
+    assert_eq!(m.run(5_000 * ms), Stop::Budget, "{:?}", m.cpu.fault);
+    assert!(m.render().2 != back, "SETUP after the bridge went is the stock software's");
+    assert!(!console(&m).contains("malloc error"), "{}", console(&m));
+}
