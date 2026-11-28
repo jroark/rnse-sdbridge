@@ -1,0 +1,424 @@
+/* aastock: Android Auto in the stock software of the 193.
+ *
+ * Milestone 1, the take-over: a watcher in the stock software's tick
+ * looks at the faceplate's keys as the stock software keeps them; MEDIA
+ * held for a second and a half stops the stock software and starts the
+ * viewer (../aaviewer, the program a loader disc starts today) from
+ * its copy in flash behind this code.  The viewer's way out is a
+ * restart of the unit, which brings the stock software back.
+ *
+ * What is the stock software's and differs from build to build is in
+ * `builds` below, found in the emulator; a build that is not there is
+ * left alone: the watcher is not hooked in, and the unit is the stock
+ * unit. */
+#include "aastock.h"
+
+u32 vbr_get(void);
+u32 sr_get(void);
+void sr_set(u32 sr);
+void stock_printf_at(u32 printf, const char *format, u32 a, u32 b);
+void aa_tick_entry(void);
+int os_call(int number, u32 a, u32 b, u32 c);     /* TRAPA #32: the stock OS */
+u32 rom_call(int number, u32 a, u32 b);             /* TRAPA #62: the boot ROM */
+void aa_jump(u32 first, u32 third, u32 stack) __attribute__((noreturn));
+extern const u8 _viewer[];
+
+/* One build of the stock software. */
+struct build {
+    char os[8];     /* the OS module's version, at 0x80400206 */
+    u32 printf;     /* its printf (rnse's Machine::known_printf) */
+    u32 sd_read;    /* int (drive, sector, buffer, count): sectors of a card
+                     * the stock software has started, through its own
+                     * driver; drive 0 is the unit's slot 2.  0 = read */
+};
+static const struct build builds[] = {
+    { "V57510AA", 0x8067b886, 0x80653598 },
+};
+#define OS_VERSION 0x80400206
+/* The faceplate's keys: bit numbers from bit 0 of the first byte, as
+ * rnse's src/dev/panel.rs has them. */
+#define KEY_MEDIA 6
+#define KEY_DISPLAY 13      /* opens and closes the display: always the stock software's */
+#define KEY_CD_EJECT 31     /* so is this */
+#define HOLD_MS 1500
+#define SHOW_MS 250
+#ifndef TASK_ID
+#define TASK_ID 0x5d
+#endif
+#ifndef VIEWER_PRIORITY
+#define VIEWER_PRIORITY 60
+#endif
+
+extern u32 _data_load[], _data_start[], _data_end[], _bss_end[], _ram_end[];
+#define MARK 0x41415354     /* "AAST": the RAM is ours and set up */
+#define RUNS 0x41415255     /* "AARU": and the tick is hooked */
+
+u32 aa_mark, aa_sp, aa_stock_tick;
+u8 aa_stack[8192];
+static const struct build *build;
+static u32 fired;
+static volatile u32 now_ms, toggle;
+u8 aa_key_state[6];         /* the keys as the faceplate last reported them */
+static u8 key_latch[6];     /* those that went down while Android Auto was in front */
+
+/* The stock software's table of interrupt handlers, as its interrupt
+ * entry (VBR + 0x600) finds it: a literal into r1 and then the handler
+ * with mov.l @(r0, r1), r3. */
+static u32 *table(void)
+{
+    u32 pc = vbr_get() + 0x600, lit = 0;
+    int i;
+    for (i = 0; i < 24; i++, pc += 2) {
+        u16 op = REG16(pc);
+        if ((op & 0xff00) == 0xd100)
+            lit = ((pc + 4) & ~3u) + (op & 0xff) * 4;
+        else if (op == 0x031e && lit)
+            return (u32 *)REG32(lit);
+    }
+    return 0;
+}
+
+void say(const char *format, u32 a, u32 b)
+{
+    if (build)
+        stock_printf_at(build->printf, format, a, b);
+}
+
+static const struct build *find_build(void)
+{
+    u32 i, j;
+    for (i = 0; i < sizeof builds / sizeof builds[0]; i++) {
+        for (j = 0; j < 8 && REG8(OS_VERSION + j) == (u8)builds[i].os[j]; j++)
+            ;
+        if (j == 8)
+            return &builds[i];
+    }
+    return 0;
+}
+
+/* Stage 1.  The stock modules claim their RAM here from the boot ROM's
+ * pool 0 (service 4 says where it stands, 5 moves it; the OS's heap is
+ * made later of what is left: rnse's docs/boot-rom.md and
+ * docs/hardware-193.md, "Main software").  This program is linked for
+ * the RAM the pool stands at when it is called; if it stands anywhere
+ * else, or the stock software is a build this program does not know,
+ * nothing is claimed, the mark is not set, and the later stages do
+ * nothing: the unit is the stock unit. */
+int aa_stage1(void)
+{
+    const struct build *b = find_build();
+    u32 at = rom_call(4, 0, 0), *from = _data_load, *to = _data_start;
+    if (!b)
+        return 0;
+    if (at > PHYS(_data_start) || PHYS(_data_start) - at >= 0x40) {
+        stock_printf_at(b->printf, "aastock: the pool stands at %08x, not at %08x: not started\n", at, PHYS(_data_start));
+        return 0;
+    }
+    rom_call(5, 0, PHYS(_ram_end));
+    while (to < _data_end)
+        *to++ = *from++;
+    while (to < _bss_end)
+        *to++ = 0;
+    build = b;
+    aa_mark = MARK;
+    return 0;
+}
+
+/* Whether stage 1 claimed the RAM. */
+static int started(void)
+{
+    return rom_call(4, 0, 0) >= PHYS(_ram_end) && aa_mark == MARK;
+}
+
+/* The viewer's image behind this program: its length, then the image
+ * as rnse-sdk's build.sh writes it, linked for VIEWER_LOAD + 0x80 (the
+ * loader's place, where a loader disc puts it too). */
+#define VIEWER_LOAD 0x09b60000
+static void take_over(void)
+{
+    u32 n = (u32)_viewer[0] << 24 | _viewer[1] << 16 | _viewer[2] << 8 | _viewer[3];
+    const u8 *from = _viewer + 4;
+    u8 *to = (u8 *)(0xa0000000 | (VIEWER_LOAD + 0x80));     /* uncached */
+    u32 i;
+    sr_set(sr_get() | 0x100000f0);                          /* BL, mask 15 */
+    for (i = 0; i < n; i++)
+        to[i] = from[i];
+    aa_jump(REG32(to), REG32(to + 8), 0x8c000000 - 16);
+}
+
+/* The keys between the faceplate and the stock software (V57510AA;
+ * the patches in start.S).
+ *
+ * The faceplate driver has a routine for each kind of message.  The one
+ * for a report of the keys (STOCK_KEY_REPORT: six bytes) compares it
+ * with the last, tells the stock software of keys gone down, keeps it
+ * for those who ask what is down now, and sends it on to the user
+ * interface's task.  The one for the knobs (STOCK_KNOB_REPORT: the
+ * volume knob's detents in the first byte, the select knob's in the
+ * third, each with bit 7 for one direction) adds them up for the same.
+ *
+ * Patched, the driver calls aa_key_report and aa_knob_report, which
+ * change the report and hand it to the stock routine: what the stock
+ * software is to know of.  MEDIA is kept from it while it is down; let
+ * go within HOLD_MS it was the stock software's key after all: the
+ * report that takes it back shows it down instead, and SHOW_MS later
+ * the task hands the stock routine a report of its own without it.
+ * Held for HOLD_MS it is ours (aa_tick).  While Android Auto is in
+ * front the stock software is shown no key but those that open the
+ * display and eject the disc, and the select knob stands still for it;
+ * the volume knob is always its own. */
+#define STOCK_KEY_REPORT ((int (*)(u8 *))0x805fb0cc)
+#define STOCK_KNOB_REPORT ((int (*)(u8 *))0x805fb148)
+#define BIT(keys, k) ((keys)[(k) / 8] & (1 << ((k) % 8)))
+static u32 media_down, media_since, media_long;
+static volatile u32 media_up_due, media_up_at;
+volatile int aa_knob;       /* the select knob's detents while Android Auto is in front */
+
+/* Every tick of the stock software (1 ms), before its own handler. */
+void aa_tick(void)
+{
+    now_ms++;
+    if (fired)
+        return;
+#ifdef AA_BESIDE
+    beside_tick();
+#endif
+    if (media_down && !media_long && now_ms - media_since >= HOLD_MS) {
+        media_long = 1;
+#ifdef AA_BESIDE
+        toggle = 1;                 /* the task's to do */
+#else
+        fired = 1;
+        say("aastock: MEDIA held, the viewer takes over\n", 0, 0);
+        take_over();
+#endif
+    }
+}
+
+/* What the stock software is shown of the keys in aa_key_state. */
+static void for_stock(u8 *keys)
+{
+    int i;
+    for (i = 0; i < 6; i++)
+        keys[i] = aa_key_state[i];
+    if (beside_front())
+        for (i = 0; i < 6; i++)
+            keys[i] &= i == KEY_DISPLAY / 8 ? 1 << (KEY_DISPLAY % 8) : i == KEY_CD_EJECT / 8 ? 1 << (KEY_CD_EJECT % 8) : 0;
+    keys[KEY_MEDIA / 8] &= ~(1 << (KEY_MEDIA % 8));
+}
+
+int aa_key_report(u8 *keys)
+{
+    int i, tap = 0;
+    if (aa_mark != RUNS || fired)
+        return STOCK_KEY_REPORT(keys);
+    for (i = 0; i < 6; i++) {
+        if (beside_front())
+            key_latch[i] |= keys[i] & ~aa_key_state[i];
+        aa_key_state[i] = keys[i];
+    }
+    media_up_due = 0;               /* this report says all there is to say */
+    if (BIT(keys, KEY_MEDIA)) {
+        if (!media_down) {
+            media_long = 0;
+            media_since = now_ms;
+            media_down = 1;
+        }
+    } else if (media_down) {
+        media_down = 0;
+        tap = !media_long && !beside_front();
+    }
+    for_stock(keys);
+    if (tap) {
+        keys[KEY_MEDIA / 8] |= 1 << (KEY_MEDIA % 8);
+        media_up_at = now_ms + SHOW_MS;
+        media_up_due = 1;
+    }
+    return STOCK_KEY_REPORT(keys);
+}
+
+int aa_knob_report(u8 *knobs)
+{
+    if (aa_mark == RUNS && !fired && beside_front()) {
+        aa_knob += knobs[2] & 0x80 ? (knobs[2] & 0x7f) : -(int)(knobs[2] & 0x7f);
+        knobs[2] = 0;
+    }
+    return STOCK_KNOB_REPORT(knobs);
+}
+
+/* For the viewer (shim.c): a key down, a key gone down since it was
+ * last asked about, the select knob's detents since then; all only
+ * while Android Auto is in front, and never MEDIA. */
+int aa_key(int key)
+{
+    return beside_front() && key != KEY_MEDIA && key < 48 && BIT(aa_key_state, key) != 0;
+}
+
+int aa_key_pressed(int key)
+{
+    int was;
+    if (key >= 48)
+        return 0;
+    was = BIT(key_latch, key) != 0;
+    key_latch[key / 8] &= ~(1 << (key % 8));
+    return was && key != KEY_MEDIA;
+}
+
+int aa_knob_take(void)
+{
+    int n = aa_knob;
+    aa_knob -= n;
+    return n;
+}
+
+u32 aa_millis(void)
+{
+    return now_ms;
+}
+
+/* From the task, every 20 ms: the short MEDIA let go for the stock
+ * software. */
+static void keys_task(void)
+{
+    u8 keys[8];
+    if (media_up_due && (int)(now_ms - media_up_at) >= 0) {
+        media_up_due = 0;
+        for_stock(keys);
+        STOCK_KEY_REPORT(keys);
+    }
+}
+
+/* The stock OS's services (TRAPA #32), as the stock module APFM uses
+ * them for its own task REX_TSK. */
+#define OS_DELAY 10         /* (time) */
+#define OS_TASK 30          /* (description): a task to start with the others */
+struct os_task {
+    u16 id;
+    u32 entry;
+    u16 priority;
+    u32 stack, stack_size, zero;
+    u16 x63, x2;
+};
+static u8 task_stack[0x4000];
+static u32 stage2_answer;
+
+/* The bridge (../src/volume.c) is a card whose file AALINK.BIN begins
+ * at this sector, with how things stand in its first (../aaviewer/aalink.h). */
+#define BRIDGE_SLOT 0
+#define AALINK_SECTOR 16801
+#define AALINK_CTL_MAGIC 0x41414c43u
+#define AALINK_PHONE 0x0001
+static u8 sector[512] __attribute__((aligned(32)));
+static u32 bridge_seen;
+
+static u32 be32(const u8 *p)
+{
+    return (u32)p[0] << 24 | p[1] << 16 | p[2] << 8 | p[3];
+}
+
+/* Our task among the stock software's.  Twice a second it asks the
+ * bridge, through the stock driver, whether a phone is there. */
+static void task(void)
+{
+    int (*sd_read)(int, int, void *, int) = (int (*)(int, int, void *, int))build->sd_read;
+    u32 round = 0;
+    for (;;) {
+        os_call(OS_DELAY, 20, 0, 0);
+        keys_task();
+#ifdef AA_BESIDE
+        if (toggle) {
+            toggle = 0;
+            beside_show(!beside_front());
+        }
+        beside_task();
+        continue;
+#endif
+        if (++round % 25)
+            continue;
+        if (fired || sd_read(BRIDGE_SLOT, AALINK_SECTOR, sector, 1) != 0 || be32(sector) != AALINK_CTL_MAGIC) {
+            bridge_seen = 0;
+            continue;
+        }
+        if (!bridge_seen++)
+            say("aastock: the bridge is in slot 2 (flags %04x)\n", sector[20] << 8 | sector[21], 0);
+        if (sector[21] & AALINK_PHONE) {
+            fired = 1;
+            say("aastock: a phone at the bridge, the viewer takes over\n", 0, 0);
+            take_over();
+        }
+    }
+}
+
+void aa_sleep(u32 ms)
+{
+    os_call(OS_DELAY, ms, 0, 0);
+}
+
+int aa_sd_read(int slot, u32 sector, void *buf, u32 count)
+{
+    return ((int (*)(int, int, void *, int))build->sd_read)(slot, (int)sector, buf, (int)count);
+}
+
+#ifdef AA_BESIDE
+/* The viewer (../aaviewer, on shim.c), a task below the stock
+ * software's: it runs when they leave the processor alone. */
+int viewer_main(void);
+static u8 viewer_stack[0x10000];
+static void viewer_task(void)
+{
+    os_call(OS_DELAY, 3000, 0, 0);      /* the stock software's start first */
+    viewer_main();
+    for (;;)
+        os_call(OS_DELAY, 1000, 0, 0);
+}
+#endif
+
+/* Stage 2. */
+int aa_stage2(void)
+{
+    static struct os_task t;
+    int r;
+    if (!started())
+        return 0;
+    t.id = TASK_ID;
+    t.entry = (u32)task;
+    t.priority = 16;
+    t.stack = (u32)task_stack;
+    t.stack_size = sizeof task_stack;
+    t.x63 = 63;
+    t.x2 = 2;
+    r = os_call(OS_TASK, (u32)&t, 0, 0);
+    stage2_answer = 0x1000 + r;
+#ifdef AA_BESIDE
+    {
+        static struct os_task v;
+        v.id = TASK_ID + 1;
+        v.entry = (u32)viewer_task;
+        v.priority = VIEWER_PRIORITY;
+        v.stack = (u32)viewer_stack;
+        v.stack_size = sizeof viewer_stack;
+        v.x63 = 63;
+        v.x2 = 2;
+        stage2_answer += 0x100 * os_call(OS_TASK, (u32)&v, 0, 0);
+    }
+#endif
+    return 0;
+}
+
+int aa_start(void)
+{
+    u32 *t;
+    if (!started())
+        return 0;
+    say("aastock: the task's description was answered %x\n", stage2_answer - 0x1000, 0);
+    t = table();
+    if (!t || (t[0x400 >> 5] >> 24) != 0x80) {
+        say("aastock: no tick handler to hook (table %08x)\n", (u32)t, 0);
+        return 0;
+    }
+    aa_stock_tick = t[0x400 >> 5];
+    t[0x400 >> 5] = (u32)aa_tick_entry;
+    aa_mark = RUNS;
+    say("aastock: started (tick handler %08x, viewer %d bytes)\n", aa_stock_tick, (u32)_viewer[0] << 24 | _viewer[1] << 16 | _viewer[2] << 8 | _viewer[3]);
+    return 0;
+}

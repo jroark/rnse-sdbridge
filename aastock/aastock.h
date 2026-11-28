@@ -1,0 +1,26 @@
+/* aastock: what its files share. */
+typedef unsigned char u8;
+typedef unsigned short u16;
+typedef unsigned int u32;
+#define REG8(a) (*(volatile u8 *)(a))
+#define REG16(a) (*(volatile u16 *)(a))
+#define REG32(a) (*(volatile u32 *)(a))
+#define PHYS(a) ((u32)(a) & 0x1fffffff)
+
+void say(const char *format, u32 a, u32 b);
+
+/* main.c, for shim.c */
+u32 aa_millis(void);
+void aa_sleep(u32 ms);
+int aa_key(int key);
+int aa_key_pressed(int key);
+int aa_knob_take(void);
+int aa_sd_read(int slot, u32 sector, void *buf, u32 count);
+
+#define BESIDE_STRIDE 832
+u16 *beside_surface(void);
+void beside_picture(void);
+void beside_tick(void);
+int beside_front(void);
+void beside_show(int on);
+void beside_task(void);

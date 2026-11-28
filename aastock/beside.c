@@ -1,0 +1,120 @@
+/* aastock, milestone 2: Android Auto beside the stock software.
+ *
+ * The picture: a plane of the display unit that the stock software
+ * leaves out of use (it shows 1, 2, 3, 6, 7 and 8; rnse's
+ * docs/hardware-193.md, "Display unit"), with a surface in this
+ * program's RAM, over the whole screen and put in front of the others
+ * through the plane priority register while
+ * Android Auto is in front.  The stock software goes on drawing its
+ * own planes behind it and writes that register when its screens
+ * change; the tick puts the plane back in front within a millisecond. */
+#include "aastock.h"
+
+#define DU 0xfff80000
+#define DPPR (DU + 0x18)
+#define PLANE(n) (DU + 0x100 * (n))
+#define OURS 4                      /* the plane, 1 to 8 */
+#define STRIDE BESIDE_STRIDE
+#define LINES 496
+
+static u16 surface[STRIDE * LINES] __attribute__((aligned(32)));
+static u32 front, plane_set;
+static volatile u32 picture, picture_seen;
+
+/* The priority register with our plane in front (lowest nibble), or,
+ * `in` 0, with it out of use behind the others: the others keep their
+ * order. */
+static u32 priority(u32 v, int in)
+{
+    u32 out = 0, n = in ? 1 : 0, i;
+    for (i = 0; i < 8; i++) {
+        u32 nib = v >> (4 * i) & 15;
+        if ((nib & 7) == OURS - 1)
+            continue;
+        out |= nib << (4 * n++);
+    }
+    return in ? out | (8 | (OURS - 1)) : out | (u32)(OURS - 1) << 28;
+}
+
+/* Our plane: the whole screen, as the stock software has its main
+ * plane when that fills it (800 x 496 of a surface 832 wide, 16 bits a
+ * pixel: read from a bench unit, rnse's docs/hardware-193.md, "On the
+ * bench 193"); the registers the stock software's size and position
+ * do not say are as rnse-sdk's src/hw193.c sets them for its own. */
+static void plane_setup(void)
+{
+    u32 at = PHYS(surface);
+    REG32(PLANE(OURS) + 0x00) = 0x04000002;
+    REG32(PLANE(OURS) + 0x04) = STRIDE;
+    REG32(PLANE(OURS) + 0x08) = 0xff;
+    REG32(PLANE(OURS) + 0x10) = 800;
+    REG32(PLANE(OURS) + 0x14) = LINES;
+    REG32(PLANE(OURS) + 0x18) = 0;
+    REG32(PLANE(OURS) + 0x1c) = 0;
+    REG32(PLANE(OURS) + 0x20) = at;
+    REG32(PLANE(OURS) + 0x24) = at;
+    REG32(PLANE(OURS) + 0x28) = at;
+    REG32(PLANE(OURS) + 0x30) = 0;
+    REG32(PLANE(OURS) + 0x34) = 0;
+    REG32(PLANE(OURS) + 0x38) = 0x3ff0;
+    REG32(PLANE(OURS) + 0x3c) = 0x0fff;
+    REG32(PLANE(OURS) + 0x40) = 0;
+    REG32(PLANE(OURS) + 0x44) = 0;
+    REG32(PLANE(OURS) + 0x48) = 0x8000;         /* the transparent colour: one never drawn */
+    REG32(PLANE(OURS) + 0x50) = 0x400;
+    plane_set = 1;
+}
+
+/* From the tick, every millisecond. */
+void beside_tick(void)
+{
+    u32 v;
+    if (!front || !plane_set)
+        return;
+    v = REG32(DPPR);
+    if ((v & 15) != (8 | (OURS - 1)))
+        REG32(DPPR) = priority(v, 1);
+}
+
+u16 *beside_surface(void)
+{
+    return surface;
+}
+
+/* The viewer has drawn one of the phone's pictures.  The first of a
+ * session brings Android Auto in front by itself (the task does it:
+ * beside_task). */
+void beside_picture(void)
+{
+    picture = 1;
+}
+
+/* From the housekeeping task, every 20 ms.  The stock software sets
+ * every plane's registers when it starts its display (ours to nothing):
+ * a plane that is no longer as plane_setup left it is set up again. */
+void beside_task(void)
+{
+    if (front && (REG32(PLANE(OURS) + 0x00) != 0x04000002 || REG32(PLANE(OURS) + 0x20) != PHYS(surface) || REG32(PLANE(OURS) + 0x10) != 800))
+        plane_setup();
+    if (picture && !picture_seen) {
+        picture_seen = 1;
+        if (!front)
+            beside_show(1);
+    }
+}
+
+int beside_front(void)
+{
+    return front;
+}
+
+/* Android Auto in front, or the stock software's screens. */
+void beside_show(int on)
+{
+    if (on && !plane_set)
+        plane_setup();
+    front = on;
+    if (!on)
+        REG32(DPPR) = priority(REG32(DPPR), 0);
+    say(on ? "aastock: Android Auto in front (priority %08x)\n" : "aastock: the stock screens in front (priority %08x)\n", REG32(DPPR), 0);
+}

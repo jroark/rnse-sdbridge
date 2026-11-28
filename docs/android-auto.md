@@ -352,3 +352,129 @@ What differs from the 192:
 Needs rnse-sdk v0.4.0 or later (sound and CAN on the 193; v0.3.0 for the 193's SD host, its 16-bit
 picture, `build.sh` building an example with a `place` file for the
 193).
+
+## In the stock software of the 193 (`aastock/`)
+
+(2026-11-23.  **Emulator only**: nothing of this has been on a unit, and
+it is an installation in flash.)  The aim: the stock software with
+Android Auto in it, no disc, the bridge soldered to the back of the
+unit's slot 2.  `aastock/` is a program that `rnse staged` (rnse's
+`docs/firmware-format.md`, "A program behind a module") packs behind
+the stock module `APFM` on a copy of the North American update disc
+(V575, software 0320, OS V57510AA); the disc's own loader installs it,
+and the stock software calls it at the three stages of its start.
+
+    sh ../rnse-sdk/build.sh 193 $PWD/aaviewer                 # the viewer, and the kit's objects
+    BESIDE=1 aastock/build.sh                                 # out/aastock.bin: Android Auto beside the stock software
+    aastock/build.sh ../rnse-sdk/out/aaviewer-193.bin         # or: the take-over build
+    rnse staged NA_FW_0320_0350.iso V575 aastock/out/aastock.bin out.iso
+    rnse boot out.iso --variant V575 --ignition --sd-card bridge.img --key MEDIA@30000+1700 ...
+
+Two builds:
+
+* **Take-over** (the first milestone).  The viewer's image lies in
+  flash behind the program.  MEDIA held for 1.5 s, or a phone reported
+  by the bridge, stops the stock software and starts the viewer as a
+  loader disc does today; its way out is a restart of the unit.
+* **Beside** (`BESIDE=1`).  The viewer runs as a task among the stock
+  software's, which goes on with radio, CAN, keys and its screens.  The
+  phone's first picture comes in front by itself; MEDIA held switches
+  between Android Auto and the stock screens.  A short MEDIA is the
+  stock software's key as before.
+
+What it uses of the stock software, all found in the emulator for OS
+V57510AA (`aastock/main.c`, `start.S`; a disc of another build is
+refused when packed, by the words the patches expect):
+
+| | |
+|---|---|
+| memory | 8 MiB (6 in the take-over build) claimed at stage 1 from the boot ROM's pool, as the stock modules claim theirs (TRAPA #62, services 4 and 5); it comes out of what becomes the OS's heap |
+| a task | TRAPA #32 with 30 in r2 and a description in r4 (id, entry, priority, stack, size), at stage 2, as `APFM` does for its own task; delay: 10 in r2, milliseconds in r4.  Ids 0x5d and 0x5e, the viewer at priority 60 |
+| time | the stock tick's handler, in the table the interrupt entry uses (as rnse-sdk's `examples/side193`) |
+| cards | beside: the kit's own SD code (`src/hw193.c` of rnse-sdk) on the host the stock driver has, in turns with it: under the stock driver's semaphore (taken with `0x80653b44`, given back with `0x80653b10`, its number at 0x8ead1118 + 0x2ae), with the host's registers put back before it is given back.  The take-over build's look for a phone still goes through the stock driver (`0x80653598(drive, sector, buffer, count)`), which only works for a card the stock driver has started |
+| keys | the faceplate driver's routines for a report of the keys and for one of the knobs, in its table of messages (the words at 0x8054ea10 and 0x8054ea14): ours in their place change the report and call them |
+| picture | plane 4 of the display unit, which the stock software leaves out of use, with a surface of our own, put in front through the priority register; the tick puts it back within a millisecond of the stock software writing that register |
+
+`aastock/shim.c` is what the viewer gets in the place of the kit's
+hardware layer; the viewer's source is the one of the loader disc
+(`-DAA_STOCK` only keeps it off the CAN controller).
+
+Tested (`tests/aastock.rs`, with `RNSE_DISC`): the take-over on MEDIA
+held and on a phone's arrival, each frame's CRC as ffmpeg's; two
+minutes of keys without a bridge with every screen as the stock
+software's; beside, the twelve pictures of the test stream decoded
+with the stock software running (38 ms a picture to decode there, by
+the emulator's count of instructions), in front by themselves, the
+stock screen untouched by keys pressed meanwhile, its own keys back
+after MEDIA held, and the display's key its own throughout; an MP3
+file played by the stock software from a card in one slot, both tones
+right and no gap, while the viewer reads the bridge in the other
+(the slots the other way round from a unit: the emulated stock
+software does not get a card in the emulator's second slot started,
+with or without this program).
+
+Not done, and what stands in the way of a unit:
+
+* **On a bench 193** (2026-11-23, index 0320, OS V57510AA: its OS
+  header and the start of `APFM` are the disc's, read over CAN by
+  rnse-sdk's `dump193`): with the bridge (an ESP32-S3) wired to slot 2
+  and nothing in the slot, the SD host says "no card" (+0x1c = 0x0720
+  for both slots) and the stock software sends the slot no clock and
+  no command, three starts of 78 s; the kit's driver reaches the bridge
+  all the same.  With an empty card adapter in the slot the stock
+  driver starts the bridge and goes round for ever, some 80 commands
+  and 6 refusals a second (it asks for four data lines; the bridge has
+  one), never reading a sector.  So the slot stays empty, the bridge is
+  ours to start, and the stock software never knows of it: that is what
+  the beside build does, and the emulator has the same switch
+  (`--sd-undetected`).  The modified software itself has not been on
+  the unit.
+* Sound (the stock software's own path to the amplifier), the
+  steering wheel's keys (the stock software has the CAN controller),
+  the phone's picture in more than the viewer's 256 colours.
+* The key that opens and closes the display is the stock software's
+  with Android Auto in front, and tested so (the motor runs, the
+  display moves and comes back).  CD EJECT is passed on the same way
+  and is not tested: there is no disc in these runs.
+* What 8 MiB less heap does to navigation; whether the display unit of
+  a real 193 shows plane 4 as the emulator does; the stock driver's
+  speed with the bridge (it reads a sector a command).
+* The emulator's bridge is a card image: a bridge that makes its
+  sectors up as the phone sends is not modelled.
+* Every address above is of one build.  A bench unit on software 0310
+  has OS V57510A0.
+
+### The diagnostic resident (`aastock/diag.c`)
+
+(2026-11-23.  Emulator only; not on a unit.)  A second program for the
+same place behind `APFM`, to ask a unit that runs the stock software:
+rnse-sdk's `examples/side193` (the monitor that answered on a bench 193
+from a disc) started by the stock software itself at every start.  It
+changes no word of the stock software, starts no task, reads no key and
+calls nothing of the stock software; it claims 64 KiB as `aastock`
+does, goes in front of the tick handler at stage 3 and answers on CAN
+(requests 0x7F2, answers 0x7F3, a block's bytes 0x7F9, records 0x7F8;
+`mon193`'s protocol, which rnse-sdk's `tools/bench193.py` speaks).  The
+fault of the unit run is put right: a frame counts as sent when the
+controller acknowledges it.
+
+    DIAG=1 aastock/build.sh                                   # out/aadiag.bin
+    rnse staged NA_FW_0320_0350.iso V575 aastock/out/aadiag.bin aadiag-0330.iso --index 0330
+    rnse reindex NA_FW_0320_0350.iso V575 0340 stock-0340.iso  # the way back
+
+Tested (`tests/aadiag.rs`, arbitrary RAM and the caches modelled): its
+answers beside the stock software (a block of 52 frames with its CRC
+among them), writes to the flash and the battery-backed memory refused,
+the stock software's screens, keys and own frames as without it, OFF;
+the display opening and a disc ejected with it as without it; and the
+whole way there and back by the stock software's own update: stock
+0320 with the 0330 disc in the drive installs it, the unit starts with
+the resident answering, with the stock disc as 0340 in the drive it is
+gone and the flash has the stock modules byte for byte.
+
+What a unit could still do differently: the loader has taken the
+longer module from the moved container only in the emulator; the pool
+may stand elsewhere when a real boot ROM calls stage 1 (then the
+program does nothing, by its own check); and a program that hung in
+its stages would leave a unit that does not start, which no disc is
+known to mend.

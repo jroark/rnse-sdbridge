@@ -196,6 +196,11 @@ static void say(u8 test, u8 item, u32 value, u32 second)
     int i;
     if (screen_width == 400)
         return;
+#ifdef AA_STOCK
+    /* Beside the stock software (../aastock) the CAN controller is its own. */
+    if (ON_193)
+        return;
+#endif
     REG16(CAN193_MB1 + 0x00) = (u16)(0x7f8 << 2);
     for (i = 0; i < 8; i++)
         REG8(CAN193_MB1 + 0x08 + i) = d[i];
