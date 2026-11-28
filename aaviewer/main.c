@@ -190,9 +190,56 @@ static void line(const char *text)
  *           wheel's key seen, second frames lost (can_lost); 1 value
  *           car_ignition (0xffffffff: no ignition message seen), second
  *           the wheel's key now
+ *   0xdc n  which builds these are (once, at the start): 0 value this
+ *           viewer's commit (its first 7 hex digits), second its build
+ *           flags (AA_FLAGS_BITS) and 0x8000 when built from changes not
+ *           committed; 1 value the kit's commit, second 0x8000 likewise;
+ *           2 value the bridge's commit, from its state sector (0: an
+ *           older bridge), second 0x8000 likewise
  *   0xda 0  once, before the viewer restarts into the stock software
  *           because the key is out (key_off_check): value the seconds
  *           it waited, second car_ignition's last */
+/* Which builds this is (tools/aacar.sh sets them): the commits as
+ * text, uppercase (the screen's font), "+" after changes not committed,
+ * and as numbers for CAN; the build's flags. */
+#ifndef AA_VERSION
+#define AA_VERSION "UNKNOWN"
+#endif
+#ifndef AA_KIT_VERSION
+#define AA_KIT_VERSION "UNKNOWN"
+#endif
+#ifndef AA_COMMIT
+#define AA_COMMIT 0
+#endif
+#ifndef AA_KIT_COMMIT
+#define AA_KIT_COMMIT 0
+#endif
+#ifndef AA_DIRTY
+#define AA_DIRTY 0
+#endif
+#ifndef AA_KIT_DIRTY
+#define AA_KIT_DIRTY 0
+#endif
+#ifndef AA_FLAGS_TEXT
+#define AA_FLAGS_TEXT ""
+#endif
+#define AA_FLAGS_BITS ((AA_LOG_BIT) | (AA_LIGHT_BIT) | (AA_CAMERA_BIT) | (AA_KEYOFF_S ? 8 : 0))
+#ifdef AA_LOG
+#define AA_LOG_BIT 1
+#else
+#define AA_LOG_BIT 0
+#endif
+#ifdef AA_LIGHT
+#define AA_LIGHT_BIT 2
+#else
+#define AA_LIGHT_BIT 0
+#endif
+#ifdef AA_CAMERA
+#define AA_CAMERA_BIT 4
+#else
+#define AA_CAMERA_BIT 0
+#endif
+
 #define CAN193 0xffdf0000
 #define CAN193_MB1 (CAN193 + 0x100 + 0x20)
 
@@ -2094,6 +2141,41 @@ static int begin(void)
     return 0;
 }
 
+/* The bridge's firmware and version from its state sector (aalink.h,
+ * AALINK_CTL_O_BRIDGE), on the screen and on CAN (0xdc 2). */
+static void bridge_version(void)
+{
+    static u8 b[512];
+    char text[48], *q = put_str(text, "BRIDGE ");
+    u32 i, commit = 0, dirty = 0, digits = 0;
+    if (read_state(b, 0))
+        return;
+    if (!b[AALINK_CTL_O_BRIDGE])
+        q = put_str(q, "OLDER THAN ITS VERSION'S REPORT");
+    for (i = 0; i < AALINK_BRIDGE_LEN && b[AALINK_CTL_O_BRIDGE + i]; i++) {
+        char c = (char)b[AALINK_CTL_O_BRIDGE + i];
+        *q++ = c >= 'a' && c <= 'z' ? (char)(c - 32) : c;
+    }
+    *q = 0;
+    /* The commit: the hex digits after the last space. */
+    for (i = 0; i < AALINK_BRIDGE_LEN && b[AALINK_CTL_O_BRIDGE + i]; i++) {
+        char c = (char)b[AALINK_CTL_O_BRIDGE + i];
+        if (c == ' ')
+            commit = digits = 0;
+        else if (c == '+')
+            dirty = 0x8000;
+        else if (digits < 8 && ((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) {
+            commit = commit << 4 | (u32)(c <= '9' ? c - '0' : c - 'a' + 10);
+            digits++;
+        }
+    }
+    line(text);
+    say(0xdc, 2, commit, dirty);
+#ifdef AA_LOG
+    alog("bridge: %s", text);
+#endif
+}
+
 int main(void)
 {
     struct aa_handoff *h = (struct aa_handoff *)AA_HANDOFF;
@@ -2166,6 +2248,13 @@ int main(void)
     if (!ON_193 && h->magic[0] == AA_MAGIC0 && h->magic[1] == AA_MAGIC1 && h->loader_return)
         loader_return_via = h->loader_return;
     line("RNSE SDK: AAVIEWER 1");
+    line("VIEWER " AA_VERSION " " AA_FLAGS_TEXT);
+    line("KIT " AA_KIT_VERSION);
+    say(0xdc, 0, AA_COMMIT, AA_FLAGS_BITS | (AA_DIRTY ? 0x8000 : 0));
+    say(0xdc, 1, AA_KIT_COMMIT, AA_KIT_DIRTY ? 0x8000 : 0);
+#ifdef AA_LOG
+    alog("viewer %s (%s), kit %s", AA_VERSION, AA_FLAGS_TEXT, AA_KIT_VERSION);
+#endif
     line(loader_active() ? "HOLD RETURN 2 S: BACK TO THE LOADER" : "CD EJECT WORKS; NO LOADER TO RETURN TO");
     if (REG32(MMUCR) & 1) {
         line("ADDRESSES ARE TRANSLATED (MMUCR.AT): NOT RUN");
@@ -2219,6 +2308,7 @@ int main(void)
             *q = 0;
             line(text);
         }
+        bridge_version();
         /* (From the clock: a viewer started again does not begin with
          * the code the bridge saw last, which it would take for a read
          * made again.) */
