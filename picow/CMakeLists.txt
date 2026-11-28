@@ -66,8 +66,7 @@ if (AA_CERT_HEADER)
 endif()
 
 # The same on the desk (PICOAADESK.UF2): the log on the USB-C port's
-# serial too, with the default alarm pool, and the phone's messages
-# counted and dropped instead of going into the stream (no unit needed).
+# serial too, with the default alarm pool.
 # USB serial's interrupts are on core 0 then, the card's command line:
 # never in a slot.
 if (AA_CERT_HEADER)

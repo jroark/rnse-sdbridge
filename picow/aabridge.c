@@ -182,6 +182,9 @@ static uint32_t ready_sector;
 static volatile uint32_t blocks_sent;
 /* When the 192 last started a read of the window (time_us_32). */
 static volatile uint32_t last_window_read;
+/* Whether a unit has read AALINK.BIN at all since the board started:
+ * until then the phone's messages are dropped (picow's "no unit" sink). */
+static volatile int unit_seen;
 
 /* A read of the window (not of AALINK.BIN's control or input sectors,
  * whose reads are no place in the stream: with the input counted in, on
@@ -261,8 +264,10 @@ static void __not_in_flash_func(on_request)(void)
     /* A read of AALINK.BIN's input or key sector: its event, here where
      * the 192 asked for it (not where a sector is made, which may be
      * ahead of any asking). */
-    if (sector >= link_sector)
+    if (sector >= link_sector) {
+        unit_seen = 1;
         aastream_request(&stream, sector - link_sector);
+    }
     /* A read of the window: the 192 has what came before. */
     if (window_index(sector, &index)) {
         aastream_consumed(&stream, index);
@@ -518,33 +523,52 @@ static int reading(void *ctx)
     return time_us_32() - last_window_read < 1000000;
 }
 
-#if PICOAA_DESK
-/* On the desk, with no unit to read the stream: the phone's messages
- * counted and dropped, each picture "out" as soon as it ends, so the
- * phone keeps sending (as the S3's desk tests had it). */
-static uint32_t desk_videos, desk_bytes[AA_FEED_CHANNELS];
-static uint32_t desk_room(void *ctx) { (void)ctx; return 1u << 20; }
-static void desk_begin(void *ctx, int ch, int type, int key) { (void)ctx, (void)ch, (void)type, (void)key; }
-static uint32_t desk_add(void *ctx, int ch, const uint8_t *p, uint32_t n)
+/* The sink: the stream, but while no unit has read AALINK.BIN since the
+ * board started (the desk, or the car before the viewer has begun), the
+ * phone's messages are counted and dropped, each picture "out" as soon
+ * as it ends.  Otherwise the phone's pictures wait for a reader that
+ * never comes, its acknowledgements with them, and it gives up.  The
+ * choice is made at each message's start, and once a unit has read, the
+ * stream is all there is (as SDLINK and the S3 had it): the viewer's
+ * first key-frame request starts its pictures. */
+static int dropping[AA_FEED_CHANNELS];
+static uint32_t dropped_videos, dropped_bytes;
+static uint32_t ns_room(void *ctx)
 {
-    (void)ctx, (void)p;
-    if (ch >= 0 && ch < AA_FEED_CHANNELS)
-        desk_bytes[ch] += n;
+    return unit_seen ? aa_streamsink_room(ctx) : 1u << 20;
+}
+static void ns_begin(void *ctx, int ch, int type, int key)
+{
+    dropping[ch] = !unit_seen;
+    if (!dropping[ch])
+        aa_streamsink_begin(ctx, ch, type, key);
+}
+static uint32_t ns_add(void *ctx, int ch, const uint8_t *p, uint32_t n)
+{
+    if (!dropping[ch])
+        return aa_streamsink_add(ctx, ch, p, n);
+    dropped_bytes += n;
     return n;
 }
-static void desk_end(void *ctx, int ch) { (void)ctx; if (ch == 0) desk_videos++; }
-static uint32_t desk_videos_out(void *ctx) { (void)ctx; return desk_videos; }
-static uint32_t desk_key_asked(void *ctx) { (void)ctx; return 0; }
-static int desk_input_take(void *ctx, uint16_t *code) { (void)ctx, (void)code; return 0; }
-static int desk_reading(void *ctx) { (void)ctx; return 1; }
-static void desk_phone(void *ctx, int up, int w, int h)
+static void ns_end(void *ctx, int ch)
 {
-    (void)ctx;
-    if (up)
-        desk_videos = 0;
-    printf("desk sink: the phone %s (%dx%d)\n", up ? "up" : "gone", w, h);
+    if (!dropping[ch])
+        aa_streamsink_end(ctx, ch);
+    else if (ch == 0)
+        dropped_videos++;
+    dropping[ch] = 0;
 }
-#endif
+static uint32_t ns_videos_out(void *ctx)
+{
+    return aa_streamsink_videos_out(ctx) + dropped_videos;
+}
+static void ns_phone(void *ctx, int up, int w, int h)
+{
+    for (int ch = 0; ch < AA_FEED_CHANNELS; ch++)
+        dropping[ch] = 0;
+    dropped_videos = 0;
+    aa_streamsink_phone(ctx, up, w, h);
+}
 
 static void on_event(void *ctx, int event)
 {
@@ -590,7 +614,7 @@ static void stats(void)
     if (link_pcb && feed.ses.state == AA_S_AUTHED) {
         printf("%4lus: video %lu fps; TCP %lu KB/s; decrypting %lu%%; %lu acks; stream %lu of %u blocks, %lu pauses, "
                "sound %lu KB/s, %lu dropped; card %s, %lu reads, %lu KB/s out (slowest %lu clocks, bad CRC %lu)%s; "
-               "192 behind %lu%s\n",
+               "unit behind %lu%s%s\n",
             (unsigned long)((link_us(NULL) - feed.ses.t_auth) / 1000000), (unsigned long)((feed.videos_in - last_videos) * 1000 / dt),
             (unsigned long)((link_bytes - last_link) * 1000 / 1024 / dt),
             (unsigned long)((feed.ses.decrypt_us - last_decrypt) / 10 / dt), (unsigned long)feed.ses.hu.v.acks,
@@ -598,7 +622,8 @@ static void stats(void)
             (unsigned long)((feed.ses.hu.audio_bytes - last_audio) * 1000 / 1024 / dt), (unsigned long)feed.sound_dropped,
             state_names[card.state], (unsigned long)(reads - last_reads), (unsigned long)((b - last_blocks) * 512 / 1024 * 1000 / dt),
             (unsigned long)(slowest * 169 / (mhz * 10) + 1), (unsigned long)card.bad_crc, log_lost ? " (log lost some)" : "",
-            (unsigned long)feed.backlog, feed.dropped_bytes ? " (bytes dropped!)" : "");
+            (unsigned long)feed.backlog, feed.dropped_bytes ? " (bytes dropped!)" : "",
+            unit_seen ? "" : "; no unit yet: pictures dropped");
         (void)last_messages;
     } else if (quiet++ % 10 == 0) {
         printf("no session (%s); bluetooth: %d paired, headset %s, AA channel %s, %d starts; card %s, %lu reads\n",
@@ -786,10 +811,12 @@ int main(void)
         struct aa_sink sink;
         aa_streamsink_init(&streamsink, &stream, reading, NULL);
         aa_streamsink_sink(&streamsink, &sink);
-#if PICOAA_DESK
-        sink = (struct aa_sink){ NULL, desk_room, desk_begin, desk_add, desk_end, desk_videos_out, desk_key_asked,
-                                 desk_input_take, desk_reading, desk_phone };
-#endif
+        sink.room = ns_room;
+        sink.begin = ns_begin;
+        sink.add = ns_add;
+        sink.end = ns_end;
+        sink.videos_out = ns_videos_out;
+        sink.phone = ns_phone;
         feed.event = on_event;
         aa_feed_init(&feed, link_send, link_us, NULL, &cert, AA_MAX_UNACKED, &sink);
     }

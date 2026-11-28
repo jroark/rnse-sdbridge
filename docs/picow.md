@@ -5,7 +5,7 @@ One board does all of the bridge, with no ESP32: it is the SD card in the unit's
 | File | What it is |
 |---|---|
 | `picow/probe.c` → `PICOPROBE.UF2` | The desk probe: Wi-Fi + Bluetooth + TCP throughput, no card, no certificate |
-| `picow/aabridge.c` → `PICOAADESK.UF2` | The bridge for the desk: its log also on the USB-C serial port, and the phone's messages counted and dropped, so no unit is needed. Never in a slot: USB serial puts interrupts on the card's core |
+| `picow/aabridge.c` → `PICOAADESK.UF2` | `PICOAA` with its log also on the USB-C serial port. Never in a slot: USB serial puts interrupts on the card's core |
 | `picow/aabridge.c` → `PICOAA.UF2` | The bridge whole: the card as in `src/sdlink.c`, the phone over Wi-Fi as `esp32/main/main.c` did it |
 | `src/btstart.c`, `src/aawifi.c` | The Bluetooth start (BTstack Classic) and its messages (host-tested: `tests/aawifi_host.c`) |
 | `src/dhcpd.c` | The access point's DHCP server (lwIP raw UDP, 8 leases) |
@@ -104,6 +104,10 @@ The probe has no session, so the phone gives up after a while. That is expected.
   - Over 70 s: video 22–30 fps (30 most of the time), TCP up to 500 KB/s, decrypting ≤ 33 %, sound 184–208 KB/s, nothing dropped, no reconnects. That is the S3's desk figures (28–31 fps, up to 635 KB/s).
   - Logs are in `work/picow-logs/` (not committed).
 - **Before the desk sink:** the stream filled, because pictures wait for the unit. The bridge held the phone back, and the old "nothing for 6 s" rule then closed the link. That rule now ignores silence while the phone's bytes wait for room. A dead link is found by TCP keepalive (3 s idle, 3 probes 1 s apart).
+
+**No unit yet.** Until a unit has read any of AALINK.BIN since the board started (the desk, or the car before the viewer has begun), the phone's messages are counted and dropped, and each picture is acknowledged as soon as it ends. Without this the pictures wait for a reader that never comes, and the phone gives up, as it did with `PICOAA.UF2` on the desk. After the first read, the stream is the only path, as in SDLINK and the S3, and the viewer's first key-frame request starts its pictures. The status line says "no unit yet: pictures dropped" until then.
+
+Wiring, drawn: the "Pico W bridge wiring" page (claude.ai artifact), from the tables above.
 
 ## Things to know
 
