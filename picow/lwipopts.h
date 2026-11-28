@@ -9,12 +9,15 @@
 #define LWIP_NETCONN 0
 #define MEM_LIBC_MALLOC 0
 #define MEM_ALIGNMENT 4
-#define MEM_SIZE (32 * 1024)
+/* (What goes to the phone is copied in here: little, and TCP_SND_BUF
+ * at most.) */
+#define MEM_SIZE (16 * 1024)
 #define MEMP_NUM_TCP_SEG 64
 #define MEMP_NUM_ARP_QUEUE 10
 #define MEMP_NUM_TCP_PCB 6
 #define MEMP_NUM_UDP_PCB 4
-#define PBUF_POOL_SIZE 32
+/* (The receive window, 16 segments, and some over.) */
+#define PBUF_POOL_SIZE 24
 #define LWIP_ARP 1
 #define LWIP_ETHERNET 1
 #define LWIP_ICMP 1

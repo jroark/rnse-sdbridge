@@ -9,8 +9,9 @@
 #include "lwip/tcp.h"
 #include "../src/aalink.h"
 
-/* Fewer pages than AALINK_LOG_PAGES (RAM): older ones read as empty. */
-#define KEEP 64u
+/* Fewer pages than AALINK_LOG_PAGES (RAM, the stream's first): older
+ * ones read as empty.  16 pages, ~8 KB, some minutes of the log. */
+#define KEEP 16u
 #define ROOM (KEEP * AALINK_LOG_BYTES)
 
 static uint8_t ring[ROOM];

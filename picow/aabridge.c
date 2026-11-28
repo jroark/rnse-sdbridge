@@ -23,6 +23,7 @@
  * http://192.168.4.1/ (picow/plog.h). */
 #include <stdio.h>
 #include <string.h>
+#include <malloc.h>
 #include "pico/stdlib.h"
 #include "pico/multicore.h"
 #include "pico/flash.h"
@@ -56,11 +57,11 @@
 #ifndef AA_MAX_UNACKED
 #define AA_MAX_UNACKED 1
 #endif
-/* The ring of blocks for the unit: 192 KB of the RP2350's 520 (the
+/* The ring of blocks for the unit: 240 KB of the RP2350's 520 (the
  * RP2040's 63 KB dropped the sound whenever a big picture came; the
  * S3 had 512 KB of PSRAM). */
 #ifndef LINK_BLOCKS
-#define LINK_BLOCKS 384
+#define LINK_BLOCKS 480
 #endif
 
 #if CLK_PIN != 2
@@ -576,8 +577,14 @@ static void ns_phone(void *ctx, int up, int w, int h)
 static void on_event(void *ctx, int event)
 {
     (void)ctx;
-    if (event == AA_S_AUTHED)
-        printf("the session runs\n");
+    if (event == AA_S_AUTHED) {
+        /* (How much of the heap the handshake took, of what there is.) */
+        extern char __end__, __HeapLimit;
+        struct mallinfo m = mallinfo();
+        printf("the session runs; heap: %lu KB taken from the system, %lu KB in use, %lu KB there\n",
+            (unsigned long)(m.arena / 1024), (unsigned long)(m.uordblks / 1024),
+            (unsigned long)((&__HeapLimit - &__end__) / 1024));
+    }
     else if (event == AA_S_FAILED)
         printf("the session failed\n");
 }
