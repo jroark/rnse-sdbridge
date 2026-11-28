@@ -37,7 +37,7 @@ The card's three lines are the same GPIOs as the RP2040's (`docs/sdbridge.md`, "
 | 4 | VDD | see below |
 
 - GP0 is the log, UART0 TX at 115200 baud: a USB-serial adapter's RX and GND.
-- In `PICOAA.UF2` the USB-C port gives no serial port. USB serial needs interrupts on core 0, which is the card's command line.
+- `PICOAA.UF2` also logs on the USB-C port's serial. Its USB, and the default alarm pool USB needs, are started on core 1 (`PICOAA_USBLOG`; the start-up's pool is skipped), so core 0 still takes no interrupt. The 1200-baud reset into the RP2350 drive works with it too.
 - GP23 is the LED:
   - a slow blink while waiting;
   - a fast blink while the session runs;
@@ -108,6 +108,13 @@ The probe has no session, so the phone gives up after a while. That is expected.
 **No unit yet.** Until a unit has read any of AALINK.BIN since the board started (the desk, or the car before the viewer has begun), the phone's messages are counted and dropped, and each picture is acknowledged as soon as it ends. Without this the pictures wait for a reader that never comes, and the phone gives up, as it did with `PICOAA.UF2` on the desk. After the first read, the stream is the only path, as in SDLINK and the S3, and the viewer's first key-frame request starts its pictures. The status line says "no unit yet: pictures dropped" until then.
 
 Wiring, drawn: the "Pico W bridge wiring" page (claude.ai artifact), from the tables above.
+
+## First run in a slot, 2026-11-28 (bench 193, AA disc, AACAR.BIN viewer, CANable acking)
+
+`PICOAA.UF2` with its USB log, board on its own USB-C power:
+- The unit read the board as a card: 445–594 KB/s out, slowest answer 42 host clocks, no bad CRC.
+- Video 11–26 pictures/s (mean 18.7 over the first 27 s), TCP up to 552 KB/s, decrypting ≤ 38 %, sound 176–238 KB/s with nothing dropped, 0 pauses, the unit at most one picture behind.
+- Logs: `work/picow-logs/slot-2026-11-28.log`, CAN `work/picow-logs/can-slot-2026-11-28.log`.
 
 ## Things to know
 

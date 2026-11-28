@@ -13,7 +13,8 @@
  * the phone's bytes to the feed and runs it.
  *
  *   GP2  CLK (input)      GP3  CMD      GP4  DAT0      (as SDLINK)
- *   GP0  the log, UART0 TX at 115200 baud (also the USB-C port's serial)
+ *   GP0  the log, UART0 TX at 115200 baud; and the USB-C port's serial,
+ *        run from core 1 (PICOAA_USBLOG)
  *   GP23 the LED: slow while waiting, fast while the session runs, on
  *        while the unit reads pictures
  *   the CYW43439 on GPIO 36-39 (picow/boards/waveshare_rp2350b_plus_w.h)
@@ -25,6 +26,8 @@
 #include "pico/stdlib.h"
 #include "pico/multicore.h"
 #include "pico/flash.h"
+#include "pico/stdio_uart.h"
+#include "pico/stdio_usb.h"
 #include "pico/cyw43_arch.h"
 #include "hardware/pio.h"
 #include "hardware/dma.h"
@@ -707,6 +710,14 @@ static void wireless_start(void)
 
 static void core1(void)
 {
+#if PICOAA_USBLOG
+    /* The default alarm pool and USB serial here, so that their
+     * interrupts are this core's and never core 0's (the card's command
+     * line): the start-up skipped the pool (PICO_RUNTIME_SKIP_INIT_
+     * DEFAULT_ALARM_POOL), and stdio_usb_init wants the pool's core. */
+    alarm_pool_init_default();
+    stdio_usb_init();
+#endif
     /* The data side's interrupts, on this core, first. */
     multicore_fifo_clear_irq();
     irq_set_exclusive_handler(SIO_IRQ_FIFO, on_request);
@@ -794,9 +805,13 @@ static void setup_pio(void)
 int main(void)
 {
     vreg_set_voltage(VREG_VOLTAGE_1_15);
-    sleep_ms(2);
+    busy_wait_ms(2);
     set_sys_clock_khz(SYS_KHZ, true);
+#if PICOAA_USBLOG
+    stdio_uart_init(); /* (USB serial: core 1's, once it runs) */
+#else
     stdio_init_all();
+#endif
 #if PICOAA_DESK
     sleep_ms(1500); /* (time to open the USB serial port) */
 #endif

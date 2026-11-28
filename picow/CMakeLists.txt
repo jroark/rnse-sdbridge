@@ -33,9 +33,10 @@ pico_add_extra_outputs(picoprobe)
 # The bridge whole (picow/aabridge.c): PICOAA.UF2, only when the build has
 # a certificate and key (AA_CERT_HEADER, made by pem2c.py under work/).
 # The card's side as SDLINK's: in RAM (BRIDGE_RAM, no jump tables or
-# library calls in its loops); no default alarm pool and no USB serial,
-# whose interrupts would be on core 0, the command line's.  The log is
-# on UART0 (GP0) and at http://192.168.4.1/.
+# library calls in its loops); the default alarm pool and USB serial are
+# started on core 1 (aabridge.c, PICOAA_USBLOG), so that no interrupt is
+# ever core 0's, the command line's.  The log is on the USB-C port's
+# serial, UART0 (GP0) and at http://192.168.4.1/.
 if (NOT AA_MAX_UNACKED)
     set(AA_MAX_UNACKED 1)
 endif()
@@ -57,10 +58,11 @@ if (AA_CERT_HEADER)
     target_compile_definitions(picoaa PRIVATE AAP_MESSAGE_MAX=8192 AA_TLS_OUT_BUF=4096 MBEDTLS_SSL_OUT_CONTENT_LEN=4096
         AA_MAX_UNACKED=${AA_MAX_UNACKED} VOLUME_PROGRAM_ROOM=512
         "BRIDGE_RAM=__attribute__((section(\".time_critical.bridge\")))"
-        PICO_TIME_DEFAULT_ALARM_POOL_DISABLED=1 CYW43_LWIP=1)
+        PICO_RUNTIME_SKIP_INIT_DEFAULT_ALARM_POOL=1 PICOAA_USBLOG=1 PICO_STDIO_USB_STDOUT_TIMEOUT_US=1000
+        CYW43_LWIP=1)
     target_link_libraries(picoaa pico_stdlib pico_multicore pico_flash pico_rand hardware_pio hardware_dma hardware_vreg
         pico_mbedtls pico_cyw43_arch_lwip_poll pico_btstack_classic pico_btstack_cyw43)
-    pico_enable_stdio_usb(picoaa 0)
+    pico_enable_stdio_usb(picoaa 1)
     pico_enable_stdio_uart(picoaa 1)
     pico_add_extra_outputs(picoaa)
 endif()
