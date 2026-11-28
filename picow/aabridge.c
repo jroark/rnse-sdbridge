@@ -654,6 +654,8 @@ static void stats(void)
     uint32_t b = blocks_sent, mhz = clock_get_hz(clk_sys) / 1000000;
     struct btstart_stats bt;
     btstart_stats(&bt);
+    if (link_pcb && feed.ses.state == AA_S_AUTHED && quiet++ % 60 == 0)
+        printf("picoaa %s, built %s %s\n", PICOW_COMMIT, __DATE__, __TIME__);
     if (link_pcb && feed.ses.state == AA_S_AUTHED) {
         printf("%4lus: video %lu fps; TCP %lu KB/s; decrypting %lu%%; %lu acks; stream %lu of %u blocks, %lu pauses, "
                "sound %lu KB/s, %lu dropped; card %s, %lu reads, %lu KB/s out (slowest %lu clocks, bad CRC %lu)%s; "
@@ -669,8 +671,8 @@ static void stats(void)
             unit_seen ? "" : "; no unit yet: pictures dropped");
         (void)last_messages;
     } else if (quiet++ % 10 == 0) {
-        printf("no session (%s); bluetooth: %d paired, headset %s, AA channel %s, %d starts; card %s, %lu reads\n",
-            link_pcb ? "TCP open" : "no phone", bt.paired, bt.hsp_up ? "up" : "down", bt.aa_up ? "open" : "closed", bt.starts,
+        printf("picoaa %s: no session (%s); bluetooth: %d paired, headset %s, AA channel %s, %d starts; card %s, %lu reads\n",
+            PICOW_COMMIT, link_pcb ? "TCP open" : "no phone", bt.paired, bt.hsp_up ? "up" : "down", bt.aa_up ? "open" : "closed", bt.starts,
             state_names[card.state], (unsigned long)(reads - last_reads));
     }
     pictures = b != last_blocks;
@@ -860,6 +862,7 @@ int main(void)
     plog_init();
     lock = spin_lock_init((uint)spin_lock_claim_unused(true));
     aastream_init(&stream, ring, LINK_BLOCKS);
+    aastream_set_version(&stream, "picoaa " PICOW_COMMIT);
     {
         struct aa_session_cert cert = { hu_cert_pem, sizeof hu_cert_pem, HU_CERT_WIRE ? hu_cert_wire : NULL,
                                         HU_CERT_WIRE ? sizeof hu_cert_wire : 0, hu_key_pem, sizeof hu_key_pem };
@@ -888,8 +891,8 @@ int main(void)
     card_reset(&card);
     /* The card's PIOs (pio0, pio1) and DMA before the CYW43's (pio2). */
     setup_pio();
-    printf("picoaa: an SD card of %u MiB with AALINK.BIN (%u blocks of RAM), %lu MHz\n", VOLUME_SECTORS / 2048,
-        (unsigned)LINK_BLOCKS, (unsigned long)(clock_get_hz(clk_sys) / 1000000));
+    printf("picoaa %s, built %s %s: an SD card of %u MiB with AALINK.BIN (%u blocks of RAM), %lu MHz\n", PICOW_COMMIT,
+        __DATE__, __TIME__, VOLUME_SECTORS / 2048, (unsigned)LINK_BLOCKS, (unsigned long)(clock_get_hz(clk_sys) / 1000000));
     multicore_launch_core1_with_stack(core1, core1_stack, sizeof core1_stack);
     command_loop();
 }

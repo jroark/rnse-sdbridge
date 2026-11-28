@@ -47,6 +47,15 @@ void aastream_init(struct aastream *s, void *ring, uint32_t blocks)
     s->inputs = 0;
 }
 
+void aastream_set_version(struct aastream *s, const char *v)
+{
+    uint32_t i;
+    for (i = 0; i < AALINK_BRIDGE_LEN; i++)
+        s->version[i] = 0;
+    for (i = 0; i < AALINK_BRIDGE_LEN && v[i]; i++)
+        s->version[i] = v[i];
+}
+
 uint32_t aastream_room(const struct aastream *s)
 {
     uint32_t used = s->head - s->tail, free_blocks;
@@ -249,6 +258,8 @@ BRIDGE_RAM static void state_sector(struct aastream *s, uint32_t *w)
     put32(b + AALINK_CTL_O_KEY_ASKED, s->key_asked);
     put32(b + AALINK_CTL_O_PAUSED, s->paused);
     put32(b + AALINK_CTL_O_INPUTS, s->inputs);
+    for (i = 0; i < AALINK_BRIDGE_LEN; i++)
+        b[AALINK_CTL_O_BRIDGE + i] = (uint8_t)s->version[i];
     for (i = 0; i < n; i++)
         b[AALINK_CTL_CONFIG + i] = s->config[i];
     words_of(b, w);

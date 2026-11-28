@@ -144,7 +144,7 @@ int main(void)
     stdio_init_all();
     sleep_ms(1500);
     plog_init();
-    printf("\npicoprobe: RP2350B-Plus-W, %lu MHz\n", (unsigned long)(clock_get_hz(clk_sys) / 1000000));
+    printf("\npicoprobe %s: RP2350B-Plus-W, %lu MHz\n", PICOW_COMMIT, (unsigned long)(clock_get_hz(clk_sys) / 1000000));
 
     if (cyw43_arch_init()) {
         printf("the CYW43 did not start\n");

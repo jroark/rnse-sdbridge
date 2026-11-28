@@ -31,6 +31,23 @@ add_compile_definitions(CYW43_PIO_CLOCK_DIV_INT=${CYW43_DIV} CYW43_PIO_CLOCK_DIV
 
 set(SRC ${CMAKE_CURRENT_LIST_DIR}/../src)
 
+# Which firmware this is, said at the start, in the status lines, at
+# http://192.168.4.1/ and to the viewer (the state sector): the commit,
+# "+" after it when the tree has changes not committed.  (Taken when
+# picow/build.sh runs cmake, which it does every time.)
+execute_process(COMMAND git rev-parse --short=7 HEAD WORKING_DIRECTORY ${CMAKE_CURRENT_LIST_DIR}
+    OUTPUT_VARIABLE PICOW_COMMIT OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+execute_process(COMMAND git status --porcelain --untracked-files=no WORKING_DIRECTORY ${CMAKE_CURRENT_LIST_DIR}
+    OUTPUT_VARIABLE PICOW_DIRTY OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+if (NOT PICOW_COMMIT)
+    set(PICOW_COMMIT unknown)
+endif()
+if (PICOW_DIRTY)
+    set(PICOW_COMMIT "${PICOW_COMMIT}+")
+endif()
+add_compile_definitions(PICOW_COMMIT="${PICOW_COMMIT}")
+message(STATUS "picow firmware commit ${PICOW_COMMIT}")
+
 add_executable(picoprobe probe.c plog.c ${SRC}/btstart.c ${SRC}/aawifi.c ${SRC}/dhcpd.c)
 set_source_files_properties(probe.c PROPERTIES COMPILE_OPTIONS "-include;${CMAKE_CURRENT_LIST_DIR}/plog.h")
 target_include_directories(picoprobe PRIVATE ${CMAKE_CURRENT_LIST_DIR})

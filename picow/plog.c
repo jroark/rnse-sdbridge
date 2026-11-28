@@ -99,7 +99,8 @@ void __not_in_flash_func(plog_sector)(uint32_t what, uint32_t *w)
 void plog_init(void)
 {
     boot_id = get_rand_32() | 1;
-    plog_printf("picoaa: started (%s)\n", watchdog_caused_reboot() ? "after the watchdog" : "power on or reset");
+    plog_printf("picow %s, built %s %s: started (%s)\n", PICOW_COMMIT, __DATE__, __TIME__,
+        watchdog_caused_reboot() ? "after the watchdog" : "power on or reset");
 }
 
 /* ---- http://192.168.4.1/: the log whole, oldest first ---------------- */

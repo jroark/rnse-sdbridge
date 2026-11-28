@@ -163,5 +163,10 @@
 #define AALINK_CTL_O_KEY_ASKED 32            /* key frames asked for (AALINK_CTL_KEY) */
 #define AALINK_CTL_O_PAUSED 36               /* times the phone was held back for room */
 #define AALINK_CTL_O_INPUTS 40               /* input events taken */
+/* The bridge's firmware and version as text ("picoaa 13e8163", a "+"
+ * after uncommitted changes), zero-filled; all zero from a bridge older
+ * than this. */
+#define AALINK_CTL_O_BRIDGE 44
+#define AALINK_BRIDGE_LEN 16
 
 #endif

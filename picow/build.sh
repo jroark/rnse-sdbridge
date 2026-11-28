@@ -36,7 +36,19 @@ cmake -S "$here" -B "$work/build-picow" -DPICO_SDK_PATH="$PICO_SDK_PATH" -DCMAKE
 cmake --build "$work/build-picow" -j8
 cp "$work/build-picow/picoprobe.uf2" "$out/PICOPROBE.UF2"
 cp "$work/build-picow/picoprobe.elf" "$out/picoprobe.elf"
+commit=$(git -C "$here" rev-parse --short=7 HEAD)
+[ -z "$(git -C "$here" status --porcelain --untracked-files=no)" ] || commit="$commit+"
+# Every UF2 built, kept by its commit, and a line for it in
+# out/picow/versions.txt (what is on a board is then known by its sha256).
+keep() {
+    cp "$1" "$out/$2-$commit.UF2"
+    printf '%s  %s  %s-%s.UF2  %s\n' "$(date '+%Y-%m-%d %H:%M')" "$(shasum -a 256 "$1" | cut -c1-16)" "$2" "$commit" \
+        "SYS_KHZ=${SYS_KHZ:-200000}" >> "$out/versions.txt"
+}
+keep "$work/build-picow/picoprobe.uf2" PICOPROBE
 if [ -n "$AA_CERT" ]; then
+    keep "$work/build-picow/picoaa.uf2" PICOAA
+    keep "$work/build-picow/picoaadesk.uf2" PICOAADESK
     cp "$work/build-picow/picoaa.uf2" "$out/PICOAA.UF2"
     cp "$work/build-picow/picoaa.elf" "$out/picoaa.elf"
     cp "$work/build-picow/picoaadesk.uf2" "$out/PICOAADESK.UF2"
