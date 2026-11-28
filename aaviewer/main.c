@@ -2059,6 +2059,16 @@ static void report(void)
 }
 #endif
 
+/* Beside the stock software (../aastock) the program around the viewer
+ * is told whether a phone is in the session, each time the bridge's
+ * state is read: it puts the stock screens back when the phone leaves. */
+#ifdef AA_STOCK
+void aa_phone(int there);
+#define stock_phone(there) aa_phone((there) != 0)
+#else
+#define stock_phone(there) ((void)0)
+#endif
+
 /* The state sector: 0, or -1. */
 static int read_state(u8 *b, int ask_key)
 {
@@ -2076,6 +2086,7 @@ static int begin(void)
     char text[64], *q;
     if (read_state(b, 0))
         return -1;
+    stock_phone(be16(b + AALINK_CTL_O_FLAGS) & AALINK_PHONE);
     key = be32(b + AALINK_CTL_O_KEY);
     n = be16(b + AALINK_CTL_O_CONFIG_LEN);
     head_hint = be32(b + AALINK_CTL_O_HEAD);
@@ -2302,6 +2313,7 @@ int main(void)
                     static u8 b[512];
                     if (read_state(b, 0) == 0) {
                         u32 tail = be32(b + AALINK_CTL_O_TAIL), head = be32(b + AALINK_CTL_O_HEAD);
+                        stock_phone(be16(b + AALINK_CTL_O_FLAGS) & AALINK_PHONE);
                         /* Behind what the bridge keeps (a bridge that
                          * started anew): from the start again. */
                         if ((s32)(next_seq - tail) < 0 || (s32)(next_seq - head) > 0)

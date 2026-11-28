@@ -20,7 +20,7 @@
 
 static u16 surface[STRIDE * LINES] __attribute__((aligned(32)));
 static u32 front, plane_set;
-static volatile u32 picture, picture_seen;
+static volatile u32 picture, picture_seen, gone;
 
 /* The priority register with our plane in front (lowest nibble), or,
  * `in` 0, with it out of use behind the others: the others keep their
@@ -108,11 +108,33 @@ void beside_task(void)
             beside_show(0);
         }
     }
+    if (gone) {
+        gone = 0;
+        picture = picture_seen = 0;
+        if (front)
+            beside_show(0);
+    }
     if (picture && !picture_seen) {
         picture_seen = 1;
         if (!front)
             beside_show(1);
     }
+}
+
+/* From the viewer, whenever it has read the bridge's state: a phone
+ * in the session, or none.  A phone that leaves takes Android Auto
+ * from the front, and the next one's first picture brings it back;
+ * within one session it comes in front by itself once, so that whoever
+ * sent it away with MEDIA held keeps the stock screens. */
+void aa_phone(int there)
+{
+    static int was = -1;
+    if (there == was)
+        return;
+    was = there;
+    say("aastock: %s\n", (u32)(there ? "a phone at the bridge" : "no phone at the bridge"), 0);
+    if (!there)
+        gone = 1;                   /* the task's to do */
 }
 
 int beside_front(void)

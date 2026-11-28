@@ -610,3 +610,45 @@ fn navigation_draws_its_map_beside_android_auto() {
         println!("{}", line);
     }
 }
+
+/// Who is in front, and when.  The phone's first picture brings
+/// Android Auto in front by itself; sent away with MEDIA held it stays
+/// away for as long as that phone's session lasts, and MEDIA held
+/// brings it back; a phone that leaves the bridge takes it from the
+/// front, and the stock software has its screen and keys.
+#[test]
+fn the_phone_brings_android_auto_in_front_once_and_takes_it_away() {
+    let Some(image) = disc() else { return };
+    if !fw::load_variants(&image).unwrap().iter().any(|v| v.name == "V575" && v.module("OSM").is_some_and(|m| m.version == "V57510AA")) {
+        return;
+    }
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let Some(program) = build_as(true) else { return };
+    let Some(card) = card(&root.join("tests/data/margin.264")) else { return };
+    let mut m = started(&image, &program, Some(card));
+    m.cpu.io.navi.as_mut().unwrap().sdhi.undetected[0] = true;
+    let ms = m.cycles_per_ms();
+    let count = |m: &Machine, what: &str| console(m).matches(what).count();
+    assert_eq!(m.run(45_000 * ms), Stop::Budget, "{:?}: {}", m.cpu.fault, console(&m));
+    assert_eq!(count(&m, "aastock: Android Auto in front"), 1, "{}", console(&m));
+    assert_eq!(count(&m, "aastock: a phone at the bridge"), 1, "{}", console(&m));
+
+    // Sent away: the stock screens stay, the phone still there.
+    press(&mut m, "MEDIA", 1_700);
+    assert_eq!(m.run(15_000 * ms), Stop::Budget, "{:?}", m.cpu.fault);
+    assert_eq!(count(&m, "aastock: the stock screens in front"), 1, "{}", console(&m));
+    assert_eq!(count(&m, "aastock: Android Auto in front"), 1, "it came back by itself: {}", console(&m));
+
+    // Brought back by hand; then the phone leaves.
+    press(&mut m, "MEDIA", 1_700);
+    assert_eq!(m.run(2_000 * ms), Stop::Budget, "{:?}", m.cpu.fault);
+    assert_eq!(count(&m, "aastock: Android Auto in front"), 2, "{}", console(&m));
+    phone_in_slot(&mut m, false);
+    assert_eq!(m.run(6_000 * ms), Stop::Budget, "{:?}", m.cpu.fault);
+    assert_eq!(count(&m, "aastock: no phone at the bridge"), 1, "{}", console(&m));
+    assert_eq!(count(&m, "aastock: the stock screens in front"), 2, "{}", console(&m));
+    let back = m.render().2;
+    press(&mut m, "SETUP", 300);
+    assert_eq!(m.run(5_000 * ms), Stop::Budget, "{:?}", m.cpu.fault);
+    assert!(m.render().2 != back, "SETUP with the phone gone is the stock software's");
+}
