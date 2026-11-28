@@ -545,3 +545,68 @@ fn stock_keys_and_eject_with_aa_in_front() {
     assert!(m.render().2 != back, "SETUP after the bridge went is the stock software's");
     assert!(!console(&m).contains("malloc error"), "{}", console(&m));
 }
+
+/// Navigation with the program's RAM gone from the stock software's
+/// heap.  aastock claims its 8 MiB from the boot ROM's pool before the
+/// OS makes its heap of the rest; the stock software with a map DVD
+/// (`RNSE_NAV_DISC`, as rnse's tests/disc.rs `navigation_shows_the_map`
+/// takes it; `RNSE_SERIAL` for a disc tied to a unit) must still read
+/// the disc and draw its map, with the viewer decoding the phone's
+/// pictures beside it, and no allocation of its own may fail.
+#[test]
+fn navigation_draws_its_map_beside_android_auto() {
+    let Some(image) = disc() else { return };
+    let Some(nav) = std::env::var_os("RNSE_NAV_DISC") else { return };
+    if !fw::load_variants(&image).unwrap().iter().any(|v| v.name == "V575" && v.module("OSM").is_some_and(|m| m.version == "V57510AA")) {
+        return;
+    }
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let Some(program) = build_as(true) else { return };
+    let Some(card) = card(&root.join("tests/data/margin.264")) else { return };
+    let want = std::fs::read_to_string(root.join("tests/data/margin.crc")).unwrap().lines().filter(|l| !l.trim().is_empty()).count();
+
+    let new = fw::staged_disc(&image, "V575", &program).unwrap();
+    let variants = fw::load_variants(&new).unwrap();
+    let v = variants.iter().find(|v| v.name == "V575").unwrap();
+    let index = fw::IndexInfo::from_disc(&new, "V575").unwrap();
+    let mut m = Machine::for_model(Model::Rnse193);
+    m.echo_console = false;
+    m.install_boot_stub("V575");
+    m.install(v, &index);
+    if let Ok(serial) = std::env::var("RNSE_SERIAL") {
+        m.set_serial(&serial).unwrap();
+    }
+    assert!(m.insert_card(0, rnse::dev::sdhi::Card::from_bytes(card).unwrap()));
+    m.cpu.io.navi.as_mut().unwrap().sdhi.undetected[0] = true;
+    m.atapi().load_disc(rnse::dev::atapi::Disc::open(nav.to_str().unwrap()).expect("RNSE_NAV_DISC is not readable"));
+    m.hook_debug_output(v, false);
+    m.set_ignition(true);
+    m.start_os(v).unwrap();
+    let ms = m.cycles_per_ms();
+    assert_eq!(m.run(60_000 * ms), Stop::Budget, "{:?}", m.cpu.fault);
+    let text = console(&m);
+    assert!(text.contains("DISCTYPE:CDDISC_MAP"), "the application did not take the disc for a map disc (RNSE_SERIAL?)");
+    assert!(text.contains("aastock: Android Auto in front"), "{}", text);
+    assert_eq!(crcs(&m).len(), want, "the viewer's pictures beside the navigation");
+
+    // Back to the stock screens, and to the map.
+    press(&mut m, "MEDIA", 1_700);
+    assert_eq!(m.run(2_000 * ms), Stop::Budget, "{:?}", m.cpu.fault);
+    for key in ["NAV", "SOFT_BR"] {
+        press(&mut m, key, 200);
+        assert_eq!(m.run(8_000 * ms), Stop::Budget, "{:?}", m.cpu.fault);
+    }
+    assert_eq!(m.run(20_000 * ms), Stop::Budget, "{:?}", m.cpu.fault);
+    if let Some(path) = std::env::var_os("RNSE_AASTOCK_SHOT") {
+        let (w, h, rgb) = m.render();
+        std::fs::write(path, rnse::png::encode_rgb(w, h, &rgb)).unwrap();
+    }
+    let picture = m.render().2;
+    let light = picture.chunks(3).filter(|p| p.iter().all(|&c| c > 0xc0)).count();
+    assert!(light > 150_000, "only {} light pixels: this is not the map", light);
+    let text = console(&m);
+    assert!(!text.contains("malloc error"), "an allocation of the stock software's failed");
+    for line in text.lines().filter(|l| l.to_ascii_lowercase().contains("malloc") || l.to_ascii_lowercase().contains("heap")).take(20) {
+        println!("{}", line);
+    }
+}
