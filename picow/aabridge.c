@@ -63,8 +63,11 @@
 #ifndef LINK_BLOCKS
 #define LINK_BLOCKS 480
 #endif
+/* 0: the phone's full rate (the user's choice, 2026-11-28: the 193's
+ * viewer to be made fast enough instead); 70 caps it at some 14 a
+ * second. */
 #ifndef PICOAA_MIN_ACK_MS
-#define PICOAA_MIN_ACK_MS 70
+#define PICOAA_MIN_ACK_MS 0
 #endif
 
 #if CLK_PIN != 2
@@ -878,12 +881,11 @@ int main(void)
         sink.phone = ns_phone;
         feed.event = on_event;
         aa_feed_init(&feed, link_send, link_us, NULL, &cert, AA_MAX_UNACKED, &sink);
-        /* A picture every 70 ms at most, some 14 a second: the 193
-         * decoded all 30 a phone sent (26 ms each and 7 to show it), with
-         * no time left for its sound and keys (bench, 2026-11-28: the
-         * sound stuttered, the keys lagged), although its viewer's own
-         * pacing (AA_FRAME_MS) asks for the same; the 192 decodes fewer
-         * still. */
+        /* PICOAA_MIN_ACK_MS 70: a picture every 70 ms at most, some 14 a
+         * second.  The 193 had decoded all 30 a phone sent (26 ms each
+         * and 7 to show it), with no time left for its sound and keys
+         * (bench, 2026-11-28; that was the disc's older viewer, which does
+         * not pace the phone itself). */
         feed.min_ack_ms = PICOAA_MIN_ACK_MS;
     }
     link_sector = volume_link_sector();
