@@ -63,6 +63,9 @@
 #ifndef LINK_BLOCKS
 #define LINK_BLOCKS 480
 #endif
+#ifndef PICOAA_MIN_ACK_MS
+#define PICOAA_MIN_ACK_MS 70
+#endif
 
 #if CLK_PIN != 2
 #error "CLK_PIN in sd.pio and the wiring here disagree"
@@ -872,6 +875,13 @@ int main(void)
         sink.phone = ns_phone;
         feed.event = on_event;
         aa_feed_init(&feed, link_send, link_us, NULL, &cert, AA_MAX_UNACKED, &sink);
+        /* A picture every 70 ms at most, some 14 a second: the 193
+         * decoded all 30 a phone sent (26 ms each and 7 to show it), with
+         * no time left for its sound and keys (bench, 2026-11-28: the
+         * sound stuttered, the keys lagged), although its viewer's own
+         * pacing (AA_FRAME_MS) asks for the same; the 192 decodes fewer
+         * still. */
+        feed.min_ack_ms = PICOAA_MIN_ACK_MS;
     }
     link_sector = volume_link_sector();
     volume_link = link_sector_words;
