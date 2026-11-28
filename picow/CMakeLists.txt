@@ -18,9 +18,16 @@ add_compile_definitions(SYS_KHZ=${SYS_KHZ})
 # 2026-11-28, after 9 min 45 s of a session the bus's headers came back
 # wrong ("hdr mismatch") and the chip never answered again.  At 33 MHz
 # (div 3) the same two errors came after 3.5 minutes, but the chip went
-# on.  25 MHz (div 4 at 200 MHz): still some 4 times what a session needs.
+# on.  At 25 MHz the chip did not start at all ("CLM load failed"): the
+# SDK's program, spi_gap01_sample0 ("for high cpu speed"), samples each
+# bit as the clock falls, the moment the chip changes it, which holds
+# only while the clock is fast (the error rate was a margin, not the
+# speed).  spi_gap0_sample1 samples as it rises, half a clock after the
+# chip changed the bit: at 25 MHz (div 4 at 200 MHz), some 4 times what a
+# session needs, with room to spare.
 math(EXPR CYW43_DIV "(${SYS_KHZ} + 49999) / 50000")
-add_compile_definitions(CYW43_PIO_CLOCK_DIV_INT=${CYW43_DIV} CYW43_PIO_CLOCK_DIV_FRAC8=0)
+add_compile_definitions(CYW43_PIO_CLOCK_DIV_INT=${CYW43_DIV} CYW43_PIO_CLOCK_DIV_FRAC8=0
+    CYW43_SPI_PROGRAM_NAME=spi_gap0_sample1)
 
 set(SRC ${CMAKE_CURRENT_LIST_DIR}/../src)
 
