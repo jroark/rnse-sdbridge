@@ -53,7 +53,7 @@ int aa_hu_discovery(uint8_t *out, uint32_t cap)
 {
     uint8_t ch[96], body[64], inner[32];
     struct aap_pb b, c, d, e;
-    static const uint32_t keys[] = { 0x03, 0x04, 0x13, 0x14, 0x15, 0x16, 0x17, 0x55, 0x57, 0x58, 65536 };
+    static const uint32_t keys[] = { 0x03, 0x04, 0x13, 0x14, 0x15, 0x16, 0x17, 0x54, 0x55, 0x57, 0x58, 65536, 65537, 65538, 65540 };
     unsigned i;
     aap_pb_init(&b, out, cap);
     aap_pb_id(&b, AAP_SERVICE_DISCOVERY_RESPONSE);

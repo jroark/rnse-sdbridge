@@ -349,9 +349,148 @@ What differs from the 192:
   0x7F8 (records 0xd0-0xd7, in `aaviewer/main.c`; 0xd6 the sound,
   0xd7 the car).
 
+### In a car: the viewer as the disc's own program
+
+(2026-11-25.)  For a unit that goes back into a car the viewer is the
+program of a disc of its own: no loader, no card with a program,
+nothing pushed over CAN.  The bridge is on a ribbon behind slot 2 (the
+slot itself empty, so the stock software, which looks at the slot's
+card switch, leaves it alone).
+
+    sh $RNSE_SDK/build.sh 193 $PWD/aaviewer
+    rnse custom stock.iso V575 $RNSE_SDK/out/aaviewer-193.bin aa193.iso --index 0990
+
+The stock software takes the disc for an update at every start (index
+0990: above any installed one) and starts the viewer, about as long
+after the start as it takes it to read a disc.
+
+- **The key out.**  Nothing in the viewer puts a unit to sleep.  Once
+  the lock's message has come at all, the key out of the lock (0x271 bit
+  0 clear, or the message gone) for ten seconds without a break ends
+  the viewer: the sound stopped, record 0xda on CAN, and a restart into
+  the stock software, which sleeps with the car (`key_off_check`;
+  `-DAA_KEYOFF_S=n`, 0 leaves it out).  A bus that never showed an
+  ignition (a unit alone on a bench) changes nothing.
+- **Back to the stock software:** CD EJECT, then the key out (or the
+  power off and on).  While the disc is in, the unit is Android Auto
+  only.
+- Tested in the emulator: `android_auto_viewer_from_its_own_disc_on_the_193`
+  (`tests/disc.rs`: the stock software starts it, also the software of
+  another index with `RNSE_UNIT_DISC`; pictures, the display key, CD
+  EJECT, the key out) and `viewer_hands_back_to_stock_at_key_off_on_the_193`.
+  On a bench 193 (2026-11-25, the viewer pushed over CAN): the record
+  9.5 s after the key went out, the restart, and the stock software up
+  again; on a bench supply, which never goes away, it then starts the
+  disc again some 77 s later, and the viewer hands back again.  Not yet
+  in a car.
+
 Needs rnse-sdk v0.4.0 or later (sound and CAN on the 193; v0.3.0 for the 193's SD host, its 16-bit
 picture, `build.sh` building an example with a `place` file for the
 193).
+
+### A log on a card
+
+The first drive (2026-11-25, the ESP32-S3 fed from slot 2's 3.3 V): the
+connection came and went, the sound stuttered, the steering wheel's seek
+keys did nothing and the viewer did not end with the key out.  In a car
+nothing listens on CAN and the ESP32's console is not connected, so the
+viewer can keep a log on a card instead: built with `-DAA_LOG`
+(`aaviewer/log.c`), it appends text to a file `AALOG.TXT` on a FAT16 or
+FAT32 card (not exFAT) in the slot the bridge is not in.
+
+The file is made beforehand, full of zeros (16 MB is hours):
+
+```sh
+dd if=/dev/zero of=/Volumes/CARD/AALOG.TXT bs=1m count=16
+sync; diskutil eject diskN
+```
+
+Only that file's own sectors are ever written, never the card's tables.
+Each start of the viewer goes on at the first sector that is still
+zeros; a full file takes no more (delete it and make it again).  To
+read it: `tr -d '\0' < /Volumes/CARD/AALOG.TXT > aalog.txt`.
+
+At its start the viewer says on the screen, for three seconds, whether
+it found the file and whether a first write (read back and compared)
+worked: `LOG: AALOG.TXT IN SLOT 1, WRITING WORKS (WAY n)`.  The way is 1
+for CMD25 with the card as it was left, 2 after starting the card
+again, 3 for single sectors (CMD24); the kit's writes
+(`sdhi_write_multi`, `sdhi_write`) had been run on the emulator only
+when this was written.
+
+Each line begins with the viewer's clock (seconds since its start):
+
+- `screen:` what the screen said (the slots, the bridge found or lost);
+- `video:` and `sound:` every two seconds, the numbers of the CAN
+  reports (0xd5-0xd7 above);
+- `can:` every identifier on the car's bus at its first frame, the
+  changes of the ignition lock's (0x271, 0x2c3) and of 0x5c0-0x5c3 (the
+  steering wheel's keys are 0x5c3 in the kit) all, of the others at
+  most four in ten seconds each, and every thirty seconds how many
+  frames of each have come: which identifier moves when a key of the
+  wheel is pressed, and what the lock sends with the key out, can be
+  read off it;
+- `ignition:`, `wheel:`, `input:`, `display:`, `RETURN held`, `key
+  out`: what the viewer made of them;
+- `E`: a line of the ESP32-S3's own log, with its clock after the `E`
+  (below);
+- `link:` the bridge's reads stopped.
+
+The one SD host serves both slots.  The log's card is started once;
+for a write the host is switched to it and back to the bridge (the
+kit's `sdhi_card_set`: some 100 ms and the write, nothing read from the
+bridge meanwhile), every 15 s while pictures come
+(`-DAA_LOG_FLUSH_S=n`) and every 3 s without a bridge, and before the
+viewer ends.  A power cut loses what came since.  Each write is a short
+halt of the picture: a build for finding faults, not for keeping.
+
+**The bridge's log.**  The ESP32-S3's firmware keeps what it prints (the
+start's number and its cause, a brownout among them; devices joining
+and leaving its network, with the reason; the session; every second
+the rates and each device's signal) in a ring of 126 KB as well
+(`esp32/main/blog.c`).  The viewer reads it through the link, a page a
+sector (`aalink.h`, "The bridge's log": the input sectors of kind 3,
+which are no events), and puts its lines into the file.  The same text
+is at `http://192.168.4.1/` for a device on the bridge's network.
+
+Tested on the emulator (`viewer_keeps_a_log_on_a_card_on_the_193`: a
+card with the file in two runs of clusters, the bridge's card beside
+it); not yet on a unit.
+
+### The camera
+
+A rear view camera on the unit's analog RGB input (the TV tuner's) does
+not show by itself under the viewer: the stock software puts that
+picture on the screen, and only for its own camera controller.  How it
+does that was read off the stock software (V575 0350) on the emulator,
+2026-11-25:
+
+- It listens to CAN 0x543 (the camera controller's; bit 0 of the first
+  byte: the picture is wanted), not to the reverse gear, and acts only
+  with adaptation channel 4 at 2 (`adp_RvcActivation`; with 1 or 0
+  nothing happens).
+- Then: the video input's clock on (`0xffcc0024` bit 16 cleared); the
+  input at `0xffc51000` enabled (`+0x00 = 0x10449`) and `0xffc53010 =
+  0x11`; four settings over I2C (the master at `0xff908000`, of the
+  R-Car kind) to the device at address 0x4c: registers 1, 2, 3 and 0x11
+  = 0x3f, 0x50, 0x10, 0x20, which fit an AD9883-type RGB converter (a
+  line of 0x3f5 + 1 clocks); the input's window and three buffers of
+  832 x 496 x 2 bytes (`+0x30..0x38`), capture without end (`+0x08 =
+  2`), `0xffc53010 = 0x2011`, then `0x3011`; the display unit's first
+  plane on the same three buffers (mode `0x04004031`) and enabled in
+  the priority register.  Off: `+0x08 = 0`, the enable bit cleared,
+  `0xffc53010 = 0x11`.
+
+The emulator models neither the converter nor the input (the I2C
+transfer was stepped over to see the rest), so this is the order of
+the stock software's writes and nothing about what a unit then shows.
+
+`-DAA_CAMERA` (`aaviewer/camera.c`) does the same while the car is in
+reverse (CAN 0x351, bit 1 of the first byte), with buffers of its own
+and that plane alone on the screen, and puts the viewer's picture back
+when no pictures come for a second and a half.  The log says how each
+I2C setting went and what the input's status is.  Not yet seen on a
+unit.
 
 ## In the stock software of the 193 (`aastock/`)
 

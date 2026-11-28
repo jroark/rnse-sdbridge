@@ -99,11 +99,16 @@
  *            more did not slow a Pixel down, and made its Android Auto
  *            leave the split screen: 2026-11-18.)
  *
+ *   log      (kind 3): no event: the sector reads as a page of the
+ *            bridge's own log (below), the page whose number's low 8
+ *            bits are `what`, the sequence number 0
+ *
  * The sector reads as the state sector.  Keys and the knob go to the
  * phone as Android Auto's input event; the codes are those the head unit
  * declares (src/aa_hu.c), as aasdk's ButtonCode has them. */
 #define AALINK_IN_KNOB 0x100
 #define AALINK_IN_BACKLOG 0x200
+#define AALINK_IN_LOG 0x300
 #define AALINK_IN_KIND(c) ((c) & 0x300)
 #define AALINK_IN_CODE(seq, what) ((((seq) & 3u) << 10) | ((what) & 0x3ffu))
 #define AALINK_KEY_HOME 0
@@ -116,9 +121,33 @@
 #define AALINK_KEY_PLAY 7
 #define AALINK_KEY_NEXT 8
 #define AALINK_KEY_PREV 9
-#define AALINK_KEYS 10
-#define AALINK_KEY_CODES { 0x03, 0x04, 0x13, 0x14, 0x15, 0x16, 0x17, 0x55, 0x57, 0x58 }
+/* (From 10 on since 2026-11-25; a bridge from before takes no notice of
+ * them.  Their codes as aasdk's ButtonCode has them: the navigation,
+ * the media and the telephone application, and the microphone, which
+ * is the assistant.) */
+#define AALINK_KEY_NAVIGATION 10
+#define AALINK_KEY_MEDIA 11
+#define AALINK_KEY_TEL 12
+#define AALINK_KEY_VOICE 13
+#define AALINK_KEYS 14
+#define AALINK_KEY_CODES { 0x03, 0x04, 0x13, 0x14, 0x15, 0x16, 0x17, 0x55, 0x57, 0x58, 65538, 65537, 65540, 0x54 }
 #define AALINK_ROTARY 65536u                 /* the rotary controller's scan code */
+
+/* The bridge's log (an ESP32-S3's: its Wi-Fi, the phone's session, the
+ * card), for a viewer that keeps one (aaviewer built with -DAA_LOG):
+ * text, in pages of AALINK_LOG_BYTES numbered from 0 as it is written,
+ * the last AALINK_LOG_PAGES of them kept.  A page's sector: magic, the
+ * page's number, the bytes of it written so far, the newest page's
+ * number, a number that is another after every start of the bridge,
+ * then the text.  A bridge without a log answers with the state sector. */
+#define AALINK_LOG_MAGIC 0x41414c47u         /* "AALG" */
+#define AALINK_LOG_HEADER 20
+#define AALINK_LOG_BYTES (512 - AALINK_LOG_HEADER)
+#define AALINK_LOG_PAGES 256u
+#define AALINK_LOG_O_PAGE 4
+#define AALINK_LOG_O_USED 8
+#define AALINK_LOG_O_NEWEST 12
+#define AALINK_LOG_O_BOOT 16
 
 /* Offsets in the state sector. */
 #define AALINK_CTL_O_MAGIC 0

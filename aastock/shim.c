@@ -183,6 +183,15 @@ int cd_command(const u8 *command, void *buf, u32 len) { (void)command; (void)buf
 int cd_find(const char *name, u32 *sector, u32 *size) { (void)name; (void)sector; (void)size; return -1; }
 int cd_read(u32 sector, u32 count, void *buf) { (void)sector; (void)count; (void)buf; return -1; }
 void car_init(void) {}
+/* No frames of the car's yet: the viewer's own reading of them
+ * (car_poll_viewer, its panel_service_hook) finds none. */
+void (*panel_service_hook)(void);
+int can_receive(u16 *id, u8 *data) { (void)id; (void)data; return -1; }
+void car_poll(void) {}
+int car_frame(u16 id, const u8 *data, int len) { (void)id; (void)data; (void)len; return 0; }
+/* The viewer's way out with the key out (key_off_check, which is not
+ * compiled to act here: the stock software sees the key itself). */
+void restart(void) { for (;;) aa_sleep(1000); }
 int car_ignition(void) { return 1; }
 int car_wheel(void) { return 0; }
 u32 can_lost(void) { return 0; }

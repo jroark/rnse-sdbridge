@@ -259,6 +259,8 @@ BRIDGE_RAM static void state_sector(struct aastream *s, uint32_t *w)
 BRIDGE_RAM static void input(struct aastream *s, uint32_t code)
 {
     uint32_t n = s->input_in;
+    if (AALINK_IN_KIND(code) == AALINK_IN_LOG) /* a page of the log read: no event */
+        return;
     if ((int)code == s->input_seq)
         return;
     s->input_seq = (int)code;

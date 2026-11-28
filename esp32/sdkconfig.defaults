@@ -21,3 +21,23 @@ CONFIG_MBEDTLS_HARDWARE_AES=y
 CONFIG_MBEDTLS_HARDWARE_SHA=y
 CONFIG_MBEDTLS_HARDWARE_MPI=y
 CONFIG_ESP_MAIN_TASK_STACK_SIZE=4096
+# The card's loop has the second core to itself (main/sdcard.c): its idle
+# task never runs, and everything else is kept on the first.
+CONFIG_ESP_TASK_WDT_CHECK_IDLE_TASK_CPU1=n
+CONFIG_LWIP_TCPIP_TASK_AFFINITY_CPU0=y
+CONFIG_GDMA_CTRL_FUNC_IN_IRAM=y
+# The chip's own RAM is the card's and the stream's: Wi-Fi's, lwIP's and
+# TLS's buffers go to the PSRAM where they can.
+CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y
+CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC=y
+# The card's loop takes no interrupt on the second core.
+CONFIG_ESP_INT_WDT_CHECK_CPU1=n
+# The phone's bytes: with lwIP's 5760 bytes of TCP window the link fell
+# under the music's 190 KB/s whenever a round trip took 30 ms, and the
+# sound ran dry (a 193, 2026-11-23).
+CONFIG_LWIP_TCP_WND_DEFAULT=65534
+CONFIG_LWIP_TCP_RECVMBOX_SIZE=64
+CONFIG_LWIP_TCPIP_RECVMBOX_SIZE=64
+CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM=16
+CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM=64
+CONFIG_ESP_WIFI_RX_BA_WIN=16
