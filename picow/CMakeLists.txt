@@ -16,8 +16,10 @@ add_compile_definitions(SYS_KHZ=${SYS_KHZ})
 # below the SDK's own default, 37.5 MHz (150 MHz / 4): at 200 MHz with
 # div 2 it ran at 50 MHz, the chip's limit, and in a slot of the 193,
 # 2026-11-28, after 9 min 45 s of a session the bus's headers came back
-# wrong ("hdr mismatch") and the chip never answered again.  div 3: 33 MHz.
-math(EXPR CYW43_DIV "(${SYS_KHZ} + 74999) / 75000")
+# wrong ("hdr mismatch") and the chip never answered again.  At 33 MHz
+# (div 3) the same two errors came after 3.5 minutes, but the chip went
+# on.  25 MHz (div 4 at 200 MHz): still some 4 times what a session needs.
+math(EXPR CYW43_DIV "(${SYS_KHZ} + 49999) / 50000")
 add_compile_definitions(CYW43_PIO_CLOCK_DIV_INT=${CYW43_DIV} CYW43_PIO_CLOCK_DIV_FRAC8=0)
 
 set(SRC ${CMAKE_CURRENT_LIST_DIR}/../src)

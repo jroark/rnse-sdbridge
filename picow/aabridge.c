@@ -537,13 +537,29 @@ static int reading(void *ctx)
  * first key-frame request starts its pictures. */
 static int dropping[AA_FEED_CHANNELS];
 static uint32_t dropped_videos, dropped_bytes;
+/* Once a unit reads: a key frame asked of the phone (key_asked one up,
+ * which src/aa_feed.c passes on), and pictures dropped until it comes.
+ * The viewer, started before any picture was in the stream, asks for
+ * none itself (bench 193, 2026-11-28: it decoded 30 pictures a second
+ * and showed nothing). */
+static int key_wanted = 1;
+static uint32_t keys_asked;
 static uint32_t ns_room(void *ctx)
 {
     return unit_seen ? aa_streamsink_room(ctx) : 1u << 20;
 }
 static void ns_begin(void *ctx, int ch, int type, int key)
 {
-    dropping[ch] = !unit_seen;
+    /* The codec's configuration always goes in: it comes once, at the
+     * video's start, and nothing decodes without it. */
+    if (type == AALINK_CONFIG)
+        dropping[ch] = 0;
+    else if (ch == 0 && type == AALINK_PICTURE && key_wanted)
+        dropping[ch] = !(unit_seen && key);
+    else
+        dropping[ch] = !unit_seen;
+    if (ch == 0 && type == AALINK_PICTURE && unit_seen && key)
+        key_wanted = 0;
     if (!dropping[ch])
         aa_streamsink_begin(ctx, ch, type, key);
 }
@@ -566,11 +582,25 @@ static uint32_t ns_videos_out(void *ctx)
 {
     return aa_streamsink_videos_out(ctx) + dropped_videos;
 }
+static uint32_t ns_key_asked(void *ctx)
+{
+    static int asked;
+    if (unit_seen && key_wanted && !asked) {
+        asked = 1;
+        keys_asked++;
+        printf("a unit reads: a key frame asked of the phone, pictures dropped until it comes\n");
+    }
+    return aa_streamsink_key_asked(ctx) + keys_asked;
+}
 static void ns_phone(void *ctx, int up, int w, int h)
 {
     for (int ch = 0; ch < AA_FEED_CHANNELS; ch++)
         dropping[ch] = 0;
     dropped_videos = 0;
+    /* (A new session's video starts with its configuration and a key
+     * frame of its own.) */
+    if (up && unit_seen)
+        key_wanted = 0;
     aa_streamsink_phone(ctx, up, w, h);
 }
 
@@ -838,6 +868,7 @@ int main(void)
         sink.add = ns_add;
         sink.end = ns_end;
         sink.videos_out = ns_videos_out;
+        sink.key_asked = ns_key_asked;
         sink.phone = ns_phone;
         feed.event = on_event;
         aa_feed_init(&feed, link_send, link_us, NULL, &cert, AA_MAX_UNACKED, &sink);
