@@ -510,10 +510,117 @@ static void show_193(const u8 *pic, u32 w, u32 h)
     }
 }
 
+#ifdef AA_YUV
+/* The 193 with the picture in YCbCr: plane 2 of the display unit in its
+ * YC format, two pixels in each 32-bit word (U Y0 V Y1, as the setting
+ * the unit's colours came right with, tools/aacar.sh's -DAA_YUV=n: n as
+ * yuv_probe numbers them), converted to RGB by the unit; two buffers,
+ * the one drawn shown at the next picture.  No palette and a word per
+ * two pixels: the 193 drew 384000 16-bit pixels through a table before,
+ * 7 ms a picture. */
+#define YUV_DU 0xfff80000
+#define YUV_PLANE (YUV_DU + 0x200)
+#define YUV_STRIDE 832
+#define YUV_LINES 496
+#define YUV_LEFT 16
+#define YUV_TOP 8
+#if AA_YUV == 1 || AA_YUV == 3
+#define YUV_MODE 0x04004003
+#else
+#define YUV_MODE 0x04104003
+#endif
+#if AA_YUV >= 3
+#define YUV_TC3R 0x100
+#else
+#define YUV_TC3R 0
+#endif
+static u32 yuv_buf[2];        /* physical addresses, 32-byte aligned */
+static int yuv_back, yuv_on;
+static u32 yuv_was_dppr;
+
+static int yuv_setup(void)
+{
+    u32 i;
+    for (i = 0; i < 2; i++) {
+        u8 *m = malloc(YUV_STRIDE * YUV_LINES * 2 + 64);
+        u32 k;
+        volatile u32 *w;
+        if (!m)
+            return -1;
+        yuv_buf[i] = (((u32)m + 31) & ~31u) & 0x1fffffff;
+        w = (volatile u32 *)(yuv_buf[i] | 0xa0000000);
+        for (k = 0; k < YUV_STRIDE * YUV_LINES / 2; k++)
+            w[k] = 0x80108010; /* black */
+    }
+    return 0;
+}
+
+/* Plane 2 on (in front of the kit's plane 6) showing buffer b, or off. */
+static void yuv_plane(int on, int b)
+{
+    REG32(YUV_DU) |= 0x00010000;
+    if (on) {
+        if (!yuv_on)
+            yuv_was_dppr = REG32(YUV_DU + 0x18);
+        REG32(YUV_PLANE + 0x00) = YUV_MODE;
+        REG32(YUV_PLANE + 0x04) = YUV_STRIDE;
+        REG32(YUV_PLANE + 0x08) = 0xff;
+        REG32(YUV_PLANE + 0x10) = YUV_STRIDE;
+        REG32(YUV_PLANE + 0x14) = YUV_LINES;
+        REG32(YUV_PLANE + 0x18) = 0;
+        REG32(YUV_PLANE + 0x1c) = 0;
+        REG32(YUV_PLANE + 0x20) = yuv_buf[b];
+        REG32(YUV_PLANE + 0x24) = yuv_buf[b];
+        REG32(YUV_PLANE + 0x28) = yuv_buf[b];
+        REG32(YUV_PLANE + 0x30) = 0;
+        REG32(YUV_PLANE + 0x34) = 0;
+        REG32(YUV_PLANE + 0x38) = 0x3ff0;
+        REG32(YUV_PLANE + 0x3c) = 0x0fff;
+        REG32(YUV_PLANE + 0x40) = 0;
+        REG32(YUV_PLANE + 0x44) = 0;
+        REG32(YUV_PLANE + 0x48) = 0;
+        REG32(YUV_PLANE + 0x4c) = YUV_TC3R;
+        REG32(YUV_PLANE + 0x50) = 0x400;
+        REG32(YUV_DU + 0x18) = (yuv_was_dppr & 0xfffffff0u) | 0x9;
+        yuv_on = 1;
+    } else if (yuv_on) {
+        REG32(YUV_DU + 0x18) = yuv_was_dppr;
+        REG32(YUV_PLANE) = 0;
+        yuv_on = 0;
+    }
+    REG32(YUV_DU) &= ~0x00010000u;
+}
+
+static void show_yuv(const u8 *pic, u32 w, u32 h)
+{
+    const u8 *cb = pic + w * h, *cr = cb + w * h / 4;
+    u32 x, y, lines = h < 480 ? h : 480, cols = w < 800 ? w : 800;
+    volatile u32 *base = (volatile u32 *)(yuv_buf[yuv_back] | 0xa0000000);
+    for (y = 0; y < lines; y++) {
+        const u8 *py = pic + y * w, *pb = cb + (y / 2) * (w / 2), *pr = cr + (y / 2) * (w / 2);
+        volatile u32 *out = base + ((YUV_TOP + y) * YUV_STRIDE + YUV_LEFT) / 2;
+        if (!(y % 24))
+            show_idle();
+        for (x = 0; x < cols; x += 2) {
+            *out++ = (u32)*pb++ << 24 | (u32)py[0] << 16 | (u32)*pr++ << 8 | py[1];
+            py += 2;
+        }
+    }
+    yuv_plane(1, yuv_back);
+    yuv_back ^= 1;
+}
+#endif
+
 /* Every other pixel of every other line, as examples/h264bench shows. */
 static void show(const u8 *pic, u32 w, u32 h)
 {
     if (ON_193) {
+#ifdef AA_YUV
+        if (yuv_buf[0]) {
+            show_yuv(pic, w, h);
+            return;
+        }
+#endif
         show_193(pic, w, h);
         return;
     }
@@ -1064,6 +1171,10 @@ static void sound_stop(void)
 
 static void leave(void)
 {
+#ifdef AA_YUV
+    if (ON_193)
+        yuv_plane(0, 0);
+#endif
     sound_stop();
 #ifdef AA_LOG
     alog("leaving");
@@ -2176,6 +2287,105 @@ static void bridge_version(void)
 #endif
 }
 
+#ifdef AA_YUV_PROBE
+/* ---- the 193's display unit with a YCbCr plane: which setting ----------
+ *
+ * The display unit (an R-Car-like DU: planes at 0xfff80000 + 0x100 n)
+ * takes 8-bit, RGB565 and ARGB1555 planes (format 0-2 in the plane's
+ * mode register, PnMR's low bits); the R-Car DU it resembles has a
+ * fourth, YC (3): two pixels in a 32-bit word, U Y0 V Y1 or Y0 U Y1 V
+ * (PnMR bit 20) and converted to RGB by the unit (PnTC3R bit 8 on the
+ * R-Car).  Nothing of the 193 says so: this shows colour bars through
+ * plane 2 in the top half, in each of four settings for 4 s (twice), and
+ * the same bars through the kit's plane in the bottom half to compare.
+ * The setting's number is on the screen and on CAN (0xdd n: value PnMR,
+ * second PnTC3R). */
+#define YDU 0xfff80000
+#define YPLANE(n) (YDU + 0x100 * (n))
+#define YSTRIDE 832
+#define YLINES 248
+
+static void yuv_probe(void)
+{
+    /* 100% colour bars, BT.601 limited range: white, yellow, cyan,
+     * green, magenta, red, blue, black. */
+    static const u8 bar_y[8] = { 235, 210, 170, 145, 106, 81, 41, 16 };
+    static const u8 bar_u[8] = { 128, 16, 166, 54, 202, 90, 240, 128 };
+    static const u8 bar_v[8] = { 128, 146, 16, 34, 222, 240, 110, 128 };
+    static const u8 bar_rgb[8] = { 215, 210, 35, 30, 185, 180, 5, 0 };  /* the kit's 6x6x6 cube */
+    static const u32 modes[4][2] = {
+        { 0x04004003, 0 }, { 0x04104003, 0 }, { 0x04004003, 0x100 }, { 0x04104003, 0x100 },
+    };
+    u8 *mem = malloc(YSTRIDE * YLINES * 2 + 64);
+    u32 phys, x, y, round, v, was_dppr;
+    volatile u32 *w;
+    if (!mem) {
+        line("YUV TEST: NO MEMORY");
+        return;
+    }
+    phys = (((u32)mem + 31) & ~31u) & 0x1fffffff;
+    w = (volatile u32 *)(phys | 0xa0000000);
+    for (y = 0; y < YLINES; y++) {
+        for (x = 0; x < YSTRIDE; x += 2) {
+            u32 b = x < 16 ? 0 : (x - 16) / 100;
+            if (b > 7)
+                b = 7;
+            w[(y * YSTRIDE + x) / 2] = (u32)bar_u[b] << 24 | (u32)bar_y[b] << 16 | (u32)bar_v[b] << 8 | bar_y[b];
+        }
+        if (!(y % 32))
+            panel_service();
+    }
+    palette();
+    screen_fill(0, 0, screen_width, screen_height, BLACK);
+    for (x = 0; x < 8; x++)
+        screen_fill((int)x * 100, 300, 100, 180, bar_rgb[x]);
+    was_dppr = REG32(YDU + 0x18);
+    for (round = 0; round < 2; round++)
+        for (v = 0; v < 4; v++) {
+            char text[64], *q;
+            REG32(YDU) |= 0x00010000;
+            REG32(YPLANE(2) + 0x00) = modes[v][0];
+            REG32(YPLANE(2) + 0x04) = YSTRIDE;
+            REG32(YPLANE(2) + 0x08) = 0xff;
+            REG32(YPLANE(2) + 0x10) = YSTRIDE;
+            REG32(YPLANE(2) + 0x14) = YLINES;
+            REG32(YPLANE(2) + 0x18) = 0;
+            REG32(YPLANE(2) + 0x1c) = 0;
+            REG32(YPLANE(2) + 0x20) = phys;
+            REG32(YPLANE(2) + 0x24) = phys;
+            REG32(YPLANE(2) + 0x28) = phys;
+            REG32(YPLANE(2) + 0x30) = 0;
+            REG32(YPLANE(2) + 0x34) = 0;
+            REG32(YPLANE(2) + 0x38) = 0x3ff0;
+            REG32(YPLANE(2) + 0x3c) = 0x0fff;
+            REG32(YPLANE(2) + 0x40) = 0;
+            REG32(YPLANE(2) + 0x44) = 0;
+            REG32(YPLANE(2) + 0x48) = 0;
+            REG32(YPLANE(2) + 0x4c) = modes[v][1];
+            REG32(YPLANE(2) + 0x50) = 0x400;
+            /* Plane 2 in front of the kit's plane 6. */
+            REG32(YDU + 0x18) = (was_dppr & 0xfffffff0u) | 0x9;
+            REG32(YDU) &= ~0x00010000u;
+            screen_fill(0, 260, screen_width, 30, BLACK);
+            q = put_str(text, "YUV TEST: SETTING ");
+            q = put_dec(q, v + 1);
+            q = put_str(q, v & 1 ? " (YUYV" : " (UYVY");
+            q = put_str(q, v & 2 ? ", CODE)" : ")");
+            q = put_str(q, round ? "  AGAIN" : "");
+            *q = 0;
+            screen_text(2, 266, text, WHITE, 2);
+            say(0xdd, (u8)v, modes[v][0], modes[v][1]);
+            pause(4000);
+        }
+    REG32(YDU) |= 0x00010000;
+    REG32(YDU + 0x18) = was_dppr;
+    REG32(YPLANE(2)) = 0;
+    REG32(YDU) &= ~0x00010000u;
+    screen_fill(0, 0, screen_width, screen_height, BLACK);
+    free(mem);
+}
+#endif
+
 int main(void)
 {
     struct aa_handoff *h = (struct aa_handoff *)AA_HANDOFF;
@@ -2267,6 +2477,14 @@ int main(void)
         heap_init((void *)HEAP_193, HEAP_END_193 - HEAP_193);
     else
         heap_init((void *)HEAP, HEAP_END - HEAP);
+#ifdef AA_YUV_PROBE
+    if (ON_193)
+        yuv_probe();
+#endif
+#ifdef AA_YUV
+    if (ON_193 && yuv_setup())
+        line("YUV: NO MEMORY FOR ITS BUFFERS, THE PALETTE AS BEFORE");
+#endif
     h264bsdTimer = micros;
     h264bsdFastCopy = 1;
     /* The faceplate served every few milliseconds while a picture is
