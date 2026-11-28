@@ -118,6 +118,13 @@ Wiring, drawn: the "Pico W bridge wiring" page (claude.ai artifact), from the ta
 - **After 9 min 45 s at 25–33 fps, the CYW43's bus failed:** two `[CYW43] error: hdr mismatch`, then `STALL … timeout` / `send_ethernet failed` on every send. Wi-Fi was dead for good while Bluetooth and the card kept working. The phone then showed "To continue select Android Auto on your vehicle screen" (Bluetooth start, no Wi-Fi), and the user saw the unit lock up.
   - Its SPI was at 50 MHz (200 MHz / div 2 / 2), the chip's limit. It is now div 3, 33 MHz (commit after c078469).
   - After the reflash, the phone and the unit both came back by themselves.
+- At 33 MHz the same two errors came after 3.5 minutes, but the chip went on. At 25 MHz the chip didn't start at all ("CLM load failed").
+  - The cause: the SDK's `spi_gap01_sample0` samples each bit as the clock falls, the moment the chip changes it, so it only works while the clock is fast.
+  - Now `spi_gap0_sample1`, which samples on the rising edge, at 25 MHz (`13e8163`). The chip starts and runs clean, with up to 384 KB/s of TCP seen.
+- **Keys died after a mid-run reflash.** When I reflashed the board while the viewer ran, the viewer found its card again but its keys, volume and display motor stopped. A power cycle of the unit fixed it. Cause not established, so **don't reflash the board while the viewer runs.**
+- **Phone stayed on Bluetooth after a session ended.** The phone ended its TCP session but kept the headset link and AA channel open, and never started again. The board now closes both and calls the phone again after 3 s (`560355e`).
+- **Black screen after the handover.** With the viewer started while the board was dropping pictures, the viewer decoded 30 fps and showed nothing: the codec configuration had been dropped and no key frame was asked for. Now the configuration is always kept, and a key frame is asked for at the unit's first read (`ef0c0c0`). Video shows on the unit after the handover.
+- **Stutter.** Sound stuttered during Maps redraws with the 384-block ring. It is now 480 blocks (`9c46a45`). The handshake's heap peak is 37 KB of the 73 KB there.
 
 ## Things to know
 
