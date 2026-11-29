@@ -17,6 +17,7 @@
 #define STRIDE BESIDE_STRIDE
 #define LINES 496
 #define LOST_MS 3000
+#define MODE 0x04004002
 
 static u16 surface[STRIDE * LINES] __attribute__((aligned(32)));
 static u32 front, plane_set;
@@ -45,7 +46,10 @@ static u32 priority(u32 v, int in)
 static void plane_setup(void)
 {
     u32 at = PHYS(surface);
-    REG32(PLANE(OURS) + 0x00) = 0x04000002;
+    /* ARGB 1555 with no transparent colour (bit 14).  With one, 0x8000,
+     * which no pixel here is, a bench 193 showed the stock software's
+     * screens through the picture (2026-11-29). */
+    REG32(PLANE(OURS) + 0x00) = MODE;
     REG32(PLANE(OURS) + 0x04) = STRIDE;
     REG32(PLANE(OURS) + 0x08) = 0xff;
     REG32(PLANE(OURS) + 0x10) = 800;
@@ -95,7 +99,7 @@ void beside_picture(void)
  * a plane that is no longer as plane_setup left it is set up again. */
 void beside_task(void)
 {
-    if (front && (REG32(PLANE(OURS) + 0x00) != 0x04000002 || REG32(PLANE(OURS) + 0x20) != PHYS(surface) || REG32(PLANE(OURS) + 0x10) != 800))
+    if (front && (REG32(PLANE(OURS) + 0x00) != MODE || REG32(PLANE(OURS) + 0x20) != PHYS(surface) || REG32(PLANE(OURS) + 0x10) != 800))
         plane_setup();
     /* A bridge that was read and has gone silent (its power, its
      * cable): the last picture would stand there for good.  The stock

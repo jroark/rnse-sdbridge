@@ -18,7 +18,9 @@
  *     sum is the one in its header, and fits the block;
  *   - the flash holds a module of the same tag, version and address
  *     there now, and the module directory names it at that address;
- *   - the block is erased (0xff) behind the module that is there.
+ *   - the block is erased (0xff) behind the module that is there (and
+ *     the zeros the stock loader leaves up to the end of the module's
+ *     last 2 KiB sector).
  *
  * The commands are the stock update loader's own, as the emulator shows
  * them (`rnse loader DISC --trace-flash`): every command a 32-bit word
@@ -171,7 +173,11 @@ int main(void)
     }
     /* Nothing behind the module in its block. */
     for (off = (now_size + 3) & ~3u; off < BLOCK_SIZE; off += 4) {
-        if (REG32(P2(BLOCK + off)) != 0xffffffffu) {
+        u32 v = REG32(P2(BLOCK + off));
+        /* (The stock loader writes a module as the disc has it: with
+         * zeros up to the end of its last 2 KiB sector.  On a bench 193,
+         * 2026-11-29, a module of 0x1d384 bytes had them to 0x1d800.) */
+        if (v != 0xffffffffu && !(v == 0 && off < ((now_size + 0x7ff) & ~0x7ffu))) {
             say(0xc1, 4, BLOCK + off, 0);
             goto out;
         }

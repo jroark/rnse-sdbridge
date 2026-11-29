@@ -8,7 +8,11 @@
         .ascii  "RNST"
         .long   _program
         .long   0
+#ifdef AA_NO_STAGE                      /* a trial: nothing at the start */
+        .long   0
+#else
         .long   aa_stage2
+#endif
         .long   0
 ! Words of the stock software to change (address, the word expected,
 ! the word to put); `rnse staged` refuses a disc on which one is not as
@@ -35,7 +39,11 @@ aa_key_pin:
         jmp     @r0
          nop
         .align  2
+#ifdef AA_PINS_STOCK                    /* a trial: the pins into the stock routines */
+1:      .long   0x805fb0cc
+#else
 1:      .long   aa_key_report
+#endif
         .section .pin_knob, "ax"
         .global aa_knob_pin
         .align  2
@@ -44,7 +52,11 @@ aa_knob_pin:
         jmp     @r0
          nop
         .align  2
+#ifdef AA_PINS_STOCK                    /* a trial: the pins into the stock routines */
+1:      .long   0x805fb148
+#else
 1:      .long   aa_knob_report
+#endif
 
 ! Only the second stage (aa_stage2: the RAM claimed, the tasks'
 ! descriptions given to the OS); the first is too early for the RAM on
@@ -183,9 +195,15 @@ sr_get:
         rts
          stc    sr, r0
         .global sr_set
+! (Not in the delay slot of the RTS: there an LDC to SR is a slot
+! illegal instruction on the processor, EXPEVT 0x1a0, which the
+! emulator did not have.  On a bench 193, 2026-11-29, that was the end
+! of the stock software half a second after this program's task first
+! ran.)
 sr_set:
+        ldc     r4, sr
         rts
-         ldc    r4, sr
+         nop
 
 ! The take-over: never comes back.  r4 = the program's first entry
 ! point, r5 = its third, r6 = a stack for it.  Interrupts and

@@ -65,7 +65,7 @@ extern u32 _data_load[], _data_start[], _data_end[], _bss_end[], _ram_end[];
 #define MARK 0x41415354     /* "AAST": the RAM is ours and set up */
 #define RUNS 0x41415255     /* "AARU": and the tick is hooked */
 
-u32 aa_mark, aa_sp, aa_stock_tick, pool_was;
+u32 aa_mark, aa_sp, aa_stock_tick, pool_was, pool_now;
 u8 aa_stack[8192];
 static const struct build *build;
 static u32 fired;
@@ -95,7 +95,8 @@ static u32 *table(void)
  * (the table), 3 it is in (the stock handler), 4 before the stock
  * printf (the format), 5 behind it, 6 a report of the keys (its first
  * four bytes; the first three), 7 one of the knobs, 8 the viewer's
- * task behind its wait, 9 where the pool stood. */
+ * task behind its wait, 9 where the pool stood, 10 where it stands
+ * behind the claim. */
 void say(const char *format, u32 a, u32 b)
 {
     if (build) {
@@ -149,6 +150,7 @@ static int claim(void)
         *to++ = 0;
     build = b;
     pool_was = at;
+    pool_now = rom_call(4, 0, 0);       /* for the black box: whether the boot ROM took it */
     aa_mark = MARK;
     return 1;
 }
@@ -359,8 +361,12 @@ static void task(void)
     int (*sd_read)(int, int, void *, int) = (int (*)(int, int, void *, int))build->sd_read;
     u32 round = 0;
     (void)sd_read;
+#ifdef AA_TASK_WAIT                     /* a trial: the stock software's start first, as aastock/diag.c */
+    os_call(OS_DELAY, AA_TASK_WAIT, 0, 0);
+#endif
     box_event(1, stage2_answer);
     box_event(9, pool_was);
+    box_event(10, pool_now);
     hook_tick();
     for (;;) {
         os_call(OS_DELAY, 20, 0, 0);
@@ -413,7 +419,9 @@ static void viewer_task(void)
 {
     os_call(OS_DELAY, 3000, 0, 0);      /* the stock software's start first */
     box_event(8, 0);
+#ifndef AA_NOVIEWER                     /* a trial of the start alone */
     viewer_main();
+#endif
     for (;;)
         os_call(OS_DELAY, 1000, 0, 0);
 }
@@ -437,7 +445,7 @@ int aa_stage2(void)
     t.x2 = 2;
     r = os_call(OS_TASK, (u32)&t, 0, 0);
     stage2_answer = 0x1000 + r;
-#ifdef AA_BESIDE
+#if defined(AA_BESIDE) && !defined(AA_ONE_TASK)    /* (a trial without the viewer's task) */
     {
         static struct os_task v;
         v.id = TASK_ID + 1;

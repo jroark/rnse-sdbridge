@@ -123,7 +123,8 @@ static int pump(u32 patience)
 static void drain(void)
 {
     u32 n;
-    for (n = 0; n < 4000000 && pump(200000); n++)
+    /* (Not for long: interrupts are held off meanwhile.) */
+    for (n = 0; n < 60000 && pump(20000); n++)
         ;
 }
 
