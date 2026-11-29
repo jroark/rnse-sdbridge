@@ -71,7 +71,14 @@
 #define AALINK_SOUND_MEDIA 3                 /* music and the like: 48 kHz stereo */
 #define AALINK_SOUND_SPEECH 4                /* navigation's voice: 16 kHz mono */
 #define AALINK_SOUND_SYSTEM 5                /* the phone's own sounds: 16 kHz mono */
-#define AALINK_IS_SOUND(t) ((t) >= AALINK_SOUND_MEDIA && (t) <= AALINK_SOUND_SYSTEM)
+/* The same three as IMA ADPCM, 4 bits a sample (aaviewer/adpcm.h), from
+ * a bridge that has heard the viewer take them (AALINK_IN_ADPCM): a
+ * quarter of the blocks to read. */
+#define AALINK_SOUND_MEDIA_ADPCM 6
+#define AALINK_SOUND_SPEECH_ADPCM 7
+#define AALINK_SOUND_SYSTEM_ADPCM 8
+#define AALINK_IS_ADPCM(t) ((t) >= AALINK_SOUND_MEDIA_ADPCM && (t) <= AALINK_SOUND_SYSTEM_ADPCM)
+#define AALINK_IS_SOUND(t) ((t) >= AALINK_SOUND_MEDIA && (t) <= AALINK_SOUND_SYSTEM_ADPCM)
 
 /* The state sector: magic, version, head, tail, the seq of the last key
  * frame's first block (AALINK_NONE: none since the phone started its
@@ -106,6 +113,10 @@
  * The sector reads as the state sector.  Keys and the knob go to the
  * phone as Android Auto's input event; the codes are those the head unit
  * declares (src/aa_hu.c), as aasdk's ButtonCode has them. */
+/* A key code no key has (key kind, 0xfe): "this viewer takes ADPCM
+ * sound", said every 2 s; a bridge sends ADPCM while it hears it (and
+ * one that knows nothing of it takes it for no key at all). */
+#define AALINK_IN_ADPCM 0xfe
 #define AALINK_IN_KNOB 0x100
 #define AALINK_IN_BACKLOG 0x200
 #define AALINK_IN_LOG 0x300
@@ -163,5 +174,10 @@
 #define AALINK_CTL_O_KEY_ASKED 32            /* key frames asked for (AALINK_CTL_KEY) */
 #define AALINK_CTL_O_PAUSED 36               /* times the phone was held back for room */
 #define AALINK_CTL_O_INPUTS 40               /* input events taken */
+/* The bridge's firmware and version as text ("picoaa 13e8163", a "+"
+ * after uncommitted changes), zero-filled; all zero from a bridge older
+ * than this. */
+#define AALINK_CTL_O_BRIDGE 44
+#define AALINK_BRIDGE_LEN 16
 
 #endif

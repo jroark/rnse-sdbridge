@@ -53,6 +53,7 @@
 #include "rnse.h"
 #include "h264bsd_decoder.h"
 #include "aalink.h"
+#include "adpcm.h"
 #include "../aaview/handoff.h"
 #include "log.h"
 #include "camera.h"
@@ -190,9 +191,96 @@ static void line(const char *text)
  *           wheel's key seen, second frames lost (can_lost); 1 value
  *           car_ignition (0xffffffff: no ignition message seen), second
  *           the wheel's key now
+ *   0xdc n  which builds these are (once, at the start): 0 value this
+ *           viewer's commit (its first 7 hex digits), second its build
+ *           flags (AA_FLAGS_BITS: 1 log, 2 light, 4 camera, 8 key-out,
+ *           0x10 YUV, 0x20 its probe, 0x40 store queues, 0x80 the bench,
+ *           0x100 the loop filter skipped when behind, 0x200 -O2/-O3)
+ *           and 0x8000 when built from changes not
+ *           committed; 1 value the kit's commit, second 0x8000 likewise;
+ *           2 value the bridge's commit, from its state sector (0: an
+ *           older bridge), second 0x8000 likewise
+ *   0xde 0  every 2 s, the faceplate: value its serial port's overruns
+ *           so far (each cleared by the kit), second 1 while it is online
+ *   0xde 1  every 2 s with -DAA_SKIP_FILTER=n: value the pictures decoded
+ *           without the loop filter so far, second n
  *   0xda 0  once, before the viewer restarts into the stock software
  *           because the key is out (key_off_check): value the seconds
  *           it waited, second car_ignition's last */
+/* Which builds this is (tools/aacar.sh sets them): the commits as
+ * text, uppercase (the screen's font), "+" after changes not committed,
+ * and as numbers for CAN; the build's flags. */
+#ifndef AA_VERSION
+#define AA_VERSION "UNKNOWN"
+#endif
+#ifndef AA_KIT_VERSION
+#define AA_KIT_VERSION "UNKNOWN"
+#endif
+#ifndef AA_COMMIT
+#define AA_COMMIT 0
+#endif
+#ifndef AA_KIT_COMMIT
+#define AA_KIT_COMMIT 0
+#endif
+#ifndef AA_DIRTY
+#define AA_DIRTY 0
+#endif
+#ifndef AA_KIT_DIRTY
+#define AA_KIT_DIRTY 0
+#endif
+#ifndef AA_FLAGS_TEXT
+#define AA_FLAGS_TEXT ""
+#endif
+#define AA_FLAGS_BITS ((AA_LOG_BIT) | (AA_LIGHT_BIT) | (AA_CAMERA_BIT) | (AA_KEYOFF_S ? 8 : 0) | (AA_YUV_BITS))
+/* 0x10 -DAA_YUV, 0x20 -DAA_YUV_PROBE, 0x40 -DAA_YUV_SQ, 0x80 -DAA_BENCH,
+ * 0x100 -DAA_SKIP_FILTER, 0x200 optimised for speed (not -Os). */
+#ifdef AA_YUV
+#define AA_YUV_B1 0x10
+#else
+#define AA_YUV_B1 0
+#endif
+#ifdef AA_YUV_PROBE
+#define AA_YUV_B2 0x20
+#else
+#define AA_YUV_B2 0
+#endif
+#ifdef AA_YUV_SQ
+#define AA_YUV_B3 0x40
+#else
+#define AA_YUV_B3 0
+#endif
+#ifdef AA_BENCH
+#define AA_YUV_B4 0x80
+#else
+#define AA_YUV_B4 0
+#endif
+#ifdef AA_SKIP_FILTER
+#define AA_YUV_B5 0x100
+#else
+#define AA_YUV_B5 0
+#endif
+#ifdef __OPTIMIZE_SIZE__
+#define AA_YUV_B6 0
+#else
+#define AA_YUV_B6 0x200
+#endif
+#define AA_YUV_BITS (AA_YUV_B1 | AA_YUV_B2 | AA_YUV_B3 | AA_YUV_B4 | AA_YUV_B5 | AA_YUV_B6)
+#ifdef AA_LOG
+#define AA_LOG_BIT 1
+#else
+#define AA_LOG_BIT 0
+#endif
+#ifdef AA_LIGHT
+#define AA_LIGHT_BIT 2
+#else
+#define AA_LIGHT_BIT 0
+#endif
+#ifdef AA_CAMERA
+#define AA_CAMERA_BIT 4
+#else
+#define AA_CAMERA_BIT 0
+#endif
+
 #define CAN193 0xffdf0000
 #define CAN193_MB1 (CAN193 + 0x100 + 0x20)
 
@@ -481,10 +569,181 @@ static void show_193(const u8 *pic, u32 w, u32 h)
     }
 }
 
+#ifdef AA_YUV
+/* The 193 with the picture in YCbCr: plane 2 of the display unit in its
+ * YC format, two pixels in each 32-bit word (U Y0 V Y1, as the setting
+ * the unit's colours came right with, tools/aacar.sh's -DAA_YUV=n: n as
+ * yuv_probe numbers them), converted to RGB by the unit; two buffers,
+ * the one drawn shown at the next picture.  No palette and a word per
+ * two pixels: the 193 drew 384000 16-bit pixels through a table before,
+ * 7 ms a picture. */
+#define YUV_DU 0xfff80000
+#define YUV_PLANE (YUV_DU + 0x200)
+#define YUV_STRIDE 832
+#define YUV_LINES 496
+#define YUV_LEFT 16
+#define YUV_TOP 8
+#if AA_YUV == 1 || AA_YUV == 3
+#define YUV_MODE 0x04004003
+#else
+#define YUV_MODE 0x04104003
+#endif
+#if AA_YUV >= 3
+#define YUV_TC3R 0x100
+#else
+#define YUV_TC3R 0
+#endif
+#ifdef AA_CRC
+static u32 crc32(u32 crc, const u8 *p, u32 n) __attribute__((noinline));
+#endif
+static u32 yuv_buf[2];        /* physical addresses, 32-byte aligned */
+static int yuv_back, yuv_on;
+static u32 yuv_was_dppr;
+
+static int yuv_setup(void)
+{
+    u32 i;
+    for (i = 0; i < 2; i++) {
+        u8 *m = malloc(YUV_STRIDE * YUV_LINES * 2 + 64);
+        u32 k;
+        volatile u32 *w;
+        if (!m)
+            return -1;
+        yuv_buf[i] = (((u32)m + 31) & ~31u) & 0x1fffffff;
+        w = (volatile u32 *)(yuv_buf[i] | 0xa0000000);
+        for (k = 0; k < YUV_STRIDE * YUV_LINES / 2; k++)
+            w[k] = 0x80108010; /* black */
+    }
+    return 0;
+}
+
+/* Plane 2 on (in front of the kit's plane 6) showing buffer b, or off. */
+static void yuv_plane(int on, int b)
+{
+    REG32(YUV_DU) |= 0x00010000;
+    if (on) {
+        if (!yuv_on)
+            yuv_was_dppr = REG32(YUV_DU + 0x18);
+        REG32(YUV_PLANE + 0x00) = YUV_MODE;
+        REG32(YUV_PLANE + 0x04) = YUV_STRIDE;
+        REG32(YUV_PLANE + 0x08) = 0xff;
+        REG32(YUV_PLANE + 0x10) = YUV_STRIDE;
+        REG32(YUV_PLANE + 0x14) = YUV_LINES;
+        REG32(YUV_PLANE + 0x18) = 0;
+        REG32(YUV_PLANE + 0x1c) = 0;
+        REG32(YUV_PLANE + 0x20) = yuv_buf[b];
+        REG32(YUV_PLANE + 0x24) = yuv_buf[b];
+        REG32(YUV_PLANE + 0x28) = yuv_buf[b];
+        REG32(YUV_PLANE + 0x30) = 0;
+        REG32(YUV_PLANE + 0x34) = 0;
+        REG32(YUV_PLANE + 0x38) = 0x3ff0;
+        REG32(YUV_PLANE + 0x3c) = 0x0fff;
+        REG32(YUV_PLANE + 0x40) = 0;
+        REG32(YUV_PLANE + 0x44) = 0;
+        REG32(YUV_PLANE + 0x48) = 0;
+        REG32(YUV_PLANE + 0x4c) = YUV_TC3R;
+        REG32(YUV_PLANE + 0x50) = 0x400;
+        REG32(YUV_DU + 0x18) = (yuv_was_dppr & 0xfffffff0u) | 0x9;
+        yuv_on = 1;
+    } else if (yuv_on) {
+        REG32(YUV_DU + 0x18) = yuv_was_dppr;
+        REG32(YUV_PLANE) = 0;
+        yuv_on = 0;
+    }
+    REG32(YUV_DU) &= ~0x00010000u;
+}
+
+#ifdef AA_YUV_SQ
+/* The same through the SH-4's store queues: 8 words (16 pixels) at a
+ * time into a queue, sent to memory as one 32-byte burst by `pref`,
+ * the two queues taken by turns (bit 5 of the address).  Each line of
+ * the buffer starts on 32 bytes ((TOP + y) * 1664 + 32) and is 50
+ * bursts long.  QACR0/1 give the target's address bits 28-26; the MMU is
+ * off (main checks MMUCR.AT). */
+#define SQ_QACR0 0xff000038
+#define SQ_QACR1 0xff00003c
+
+static void show_yuv(const u8 *pic, u32 w, u32 h)
+{
+    const u8 *cb = pic + w * h, *cr = cb + w * h / 4;
+    u32 x, y, lines = h < 480 ? h : 480, cols = w < 800 ? w : 800, phys = yuv_buf[yuv_back];
+    REG32(SQ_QACR0) = ((phys >> 26) & 7) << 2;
+    REG32(SQ_QACR1) = ((phys >> 26) & 7) << 2;
+    for (y = 0; y < lines; y++) {
+        const u8 *py = pic + y * w, *pb = cb + (y / 2) * (w / 2), *pr = cr + (y / 2) * (w / 2);
+        u32 a = phys + ((YUV_TOP + y) * YUV_STRIDE + YUV_LEFT) * 2;
+        volatile u32 *sq = (volatile u32 *)(0xe0000000 | (a & 0x03ffffe0));
+        if (!(y % 24))
+            show_idle();
+        for (x = 0; x + 16 <= cols; x += 16) {
+            u32 i;
+            for (i = 0; i < 8; i++) {
+                sq[i] = (u32)pb[i] << 24 | (u32)py[2 * i] << 16 | (u32)pr[i] << 8 | py[2 * i + 1];
+            }
+            __asm__ volatile("pref @%0" : : "r"(sq) : "memory");
+            sq += 8;
+            py += 16;
+            pb += 8;
+            pr += 8;
+        }
+    }
+#ifdef AA_YUV_CRC
+    /* (The tests: what is in the buffer, the picture's 800 x 480.) */
+    {
+        u32 c = 0, yy;
+        for (yy = 0; yy < lines; yy++)
+            c = crc32(c, (const u8 *)((yuv_buf[yuv_back] | 0xa0000000) + ((YUV_TOP + yy) * YUV_STRIDE + YUV_LEFT) * 2), cols * 2);
+        console_puts("aaviewer: yuv crc ");
+        console_hex(c);
+        console_puts("\n");
+    }
+#endif
+    yuv_plane(1, yuv_back);
+    yuv_back ^= 1;
+}
+#else
+static void show_yuv(const u8 *pic, u32 w, u32 h)
+{
+    const u8 *cb = pic + w * h, *cr = cb + w * h / 4;
+    u32 x, y, lines = h < 480 ? h : 480, cols = w < 800 ? w : 800;
+    volatile u32 *base = (volatile u32 *)(yuv_buf[yuv_back] | 0xa0000000);
+    for (y = 0; y < lines; y++) {
+        const u8 *py = pic + y * w, *pb = cb + (y / 2) * (w / 2), *pr = cr + (y / 2) * (w / 2);
+        volatile u32 *out = base + ((YUV_TOP + y) * YUV_STRIDE + YUV_LEFT) / 2;
+        if (!(y % 24))
+            show_idle();
+        for (x = 0; x < cols; x += 2) {
+            *out++ = (u32)*pb++ << 24 | (u32)py[0] << 16 | (u32)*pr++ << 8 | py[1];
+            py += 2;
+        }
+    }
+#ifdef AA_YUV_CRC
+    /* (The tests: what is in the buffer, the picture's 800 x 480.) */
+    {
+        u32 c = 0, yy;
+        for (yy = 0; yy < lines; yy++)
+            c = crc32(c, (const u8 *)((yuv_buf[yuv_back] | 0xa0000000) + ((YUV_TOP + yy) * YUV_STRIDE + YUV_LEFT) * 2), cols * 2);
+        console_puts("aaviewer: yuv crc ");
+        console_hex(c);
+        console_puts("\n");
+    }
+#endif
+    yuv_plane(1, yuv_back);
+    yuv_back ^= 1;
+}
+#endif
+#endif
+
 /* Every other pixel of every other line, as examples/h264bench shows. */
 static void show(const u8 *pic, u32 w, u32 h)
 {
     if (ON_193) {
+#ifdef AA_YUV
+        if (yuv_buf[0]) {
+            show_yuv(pic, w, h);
+            return;
+        }
+#endif
         show_193(pic, w, h);
         return;
     }
@@ -890,9 +1149,13 @@ static struct source sources[3] = {
 };
 
 /* A block's samples (16-bit, little-endian) into its source's FIFO. */
+static u32 sound_block_frames = AALINK_PAYLOAD / 4;
+
 static void sound_put(int type, const u8 *p, u32 n)
 {
     struct source *f = &sources[type - AALINK_SOUND_MEDIA];
+    if (type == AALINK_SOUND_MEDIA)
+        sound_block_frames = AALINK_PAYLOAD / 4;
     u32 k, frames = n / (2 * f->channels);
     for (k = 0; k < frames; k++) {
         s16 *at;
@@ -907,6 +1170,61 @@ static void sound_put(int type, const u8 *p, u32 n)
         p += 2 * f->channels;
         f->in++;
     }
+}
+
+/* A block of ADPCM sound (aalink.h AALINK_SOUND_*_ADPCM, adpcm.h): a
+ * message's first block starts with each channel's state; the codes
+ * decoded into the source's FIFO as sound_put puts samples.  A message
+ * whose start was not seen is dropped. */
+static struct {
+    struct adpcm st[2];
+    int on;
+} sound_adpcm[3];
+/* The media's frames a block of the stream can hold, as it comes: a
+ * read of RUN blocks is made only while the FIFO has room for that many
+ * (PCM stereo 4 bytes a frame; ADPCM 1, so four times as many):
+ * sound_block_frames, above sound_put. */
+
+static void sound_put_adpcm(int type, u16 flags, const u8 *p, u32 n)
+{
+    int k = type - AALINK_SOUND_MEDIA_ADPCM, c;
+    struct source *f = &sources[k];
+    u32 i;
+    if (k == 0)
+        sound_block_frames = AALINK_PAYLOAD;
+    if (flags & AALINK_START) {
+        if (n < ADPCM_HEADER * f->channels) {
+            sound_adpcm[k].on = 0;
+            return;
+        }
+        for (c = 0; c < (int)f->channels; c++)
+            adpcm_get_header(&sound_adpcm[k].st[c], p + ADPCM_HEADER * c);
+        p += ADPCM_HEADER * f->channels;
+        n -= ADPCM_HEADER * f->channels;
+        sound_adpcm[k].on = 1;
+    }
+    if (!sound_adpcm[k].on)
+        return;
+    for (i = 0; i < n; i++) {
+        int b = p[i], j, samples = f->channels == 2 ? 1 : 2;
+        for (j = 0; j < samples; j++) {
+            s16 *at;
+            if (f->in - f->out >= f->frames - 1) {
+                f->dropped++;
+                continue;
+            }
+            at = f->buf + (f->in % f->frames) * f->channels;
+            if (f->channels == 2) {
+                at[0] = (s16)adpcm_decode(&sound_adpcm[k].st[0], b & 15);
+                at[1] = (s16)adpcm_decode(&sound_adpcm[k].st[1], b >> 4);
+            } else {
+                at[0] = (s16)adpcm_decode(&sound_adpcm[k].st[0], j ? b >> 4 : b & 15);
+            }
+            f->in++;
+        }
+    }
+    if (flags & AALINK_END)
+        sound_adpcm[k].on = 0;
 }
 
 /* The frames of sound the media FIFO has room for. */
@@ -1035,6 +1353,10 @@ static void sound_stop(void)
 
 static void leave(void)
 {
+#ifdef AA_YUV
+    if (ON_193)
+        yuv_plane(0, 0);
+#endif
     sound_stop();
 #ifdef AA_LOG
     alog("leaving");
@@ -1541,7 +1863,10 @@ static int take(const u8 *b)
     /* Sound: played as it comes, not gathered (its blocks come between
      * a picture's). */
     if (AALINK_IS_SOUND(AALINK_TYPE(flags))) {
-        sound_put((int)AALINK_TYPE(flags), b + AALINK_HEADER, used);
+        if (AALINK_IS_ADPCM(AALINK_TYPE(flags)))
+            sound_put_adpcm((int)AALINK_TYPE(flags), flags, b + AALINK_HEADER, used);
+        else
+            sound_put((int)AALINK_TYPE(flags), b + AALINK_HEADER, used);
         next_seq++;
         blocks_in++;
         bytes_in += used;
@@ -1785,7 +2110,7 @@ static void busy_read(void)
     u32 now = millis(), want = (s32)(head_hint - next_seq) > 0 ? head_hint - next_seq : 0;
     if (in_busy_read || now - busy_read_at < (want ? 8u : 20u))
         return;
-    if (sound_room() < RUN * (AALINK_PAYLOAD / 4) || msg_used + RUN * 512 >= MSG_ROOM)
+    if (sound_room() < RUN * sound_block_frames || msg_used + RUN * 512 >= MSG_ROOM)
         return;
     in_busy_read = 1;
     busy_read_at = now;
@@ -1882,6 +2207,77 @@ static void decode(u8 *p, u32 len, int draw)
     decode_us += micros() - t0;
 }
 
+#ifdef AA_BENCH
+/* -DAA_BENCH (the 193): BENCH.264 from the card in the unit's slot 1 (a
+ * stream of tools/aa-streams.sh, 4 MiB at most) decoded and drawn whole
+ * at the start, before the bridge is looked for: the same pictures for
+ * every build, to compare them on the unit.  On the screen, and on CAN
+ * (0xdf 0: value the pictures, second the milliseconds in all; 0xdf 1:
+ * value the decoding, second the drawing, each a picture in tenths of a
+ * millisecond), held 8 s; then the decoder is started anew. */
+#define BENCH_FILE "BENCH   264"
+#define BENCH_MAX (4u << 20)
+
+static void bench(void)
+{
+    u32 size = 0, f, t;
+    char text[96], *q;
+    u8 *buf;
+    sd_reader = 0;
+    if (sd_init(1)) {
+        line("BENCH: NO CARD IN SLOT 1");
+        return;
+    }
+    buf = malloc(BENCH_MAX);
+    if (!buf || sd_load(BENCH_FILE, buf, BENCH_MAX, &size) || !size) {
+        line("BENCH: NO BENCH.264 ON THE CARD IN SLOT 1");
+        free(buf);
+        return;
+    }
+    line("BENCH: DECODING BENCH.264");
+#ifdef AA_SKIP_FILTER
+    /* (With the option, the bench without the loop filter at all: the
+     * most it can save.) */
+    h264bsdSkipFilter = 1;
+#endif
+    frames = 0;
+    decode_us = show_us = 0;
+    t = millis();
+    decode(buf, size, 1);
+    t = millis() - t;
+    f = frames ? frames : 1;
+    q = put_str(text, "BENCH: ");
+    q = put_dec(q, frames);
+    q = put_str(q, " PICTURES IN ");
+    q = put_dec(q, t);
+    q = put_str(q, " MS: DECODE ");
+    q = put_dec(q, decode_us / f / 1000);
+    *q++ = '.';
+    q = put_dec(q, decode_us / f / 100 % 10);
+    q = put_str(q, " MS, DRAW ");
+    q = put_dec(q, show_us / f / 1000);
+    *q++ = '.';
+    q = put_dec(q, show_us / f / 100 % 10);
+    q = put_str(q, " MS A PICTURE");
+    *q = 0;
+    /* (Over the picture: the text plane is behind the YUV one.) */
+#ifdef AA_YUV
+    yuv_plane(0, 0);
+#endif
+    showing = 0;
+    line(text);
+    say(0xdf, 0, frames, t);
+    say(0xdf, 1, decode_us / f / 100, show_us / f / 100);
+    pause(8000);
+    free(buf);
+    h264bsdSkipFilter = 0;
+    h264bsdShutdown(dec);
+    h264bsdInit(dec, 1);
+    frames = 0;
+    decode_us = show_us = 0;
+}
+#endif
+
 /* The first message read whole decoded (only one: reading again in
  * between keeps the sound coming, which a run of pictures decoded one
  * after the other, 100 ms each, would let run dry). */
@@ -1944,6 +2340,14 @@ static void decode_done(void)
                 pictures++;
                 decoded_at = millis();
             }
+#ifdef AA_SKIP_FILTER
+            /* Behind (AA_SKIP_FILTER or more pictures waiting after this
+             * one): this one without the loop filter, some 11 % of the
+             * decoding (tests/profile.rs), its blocks' edges left as
+             * they are in it and what is made of it until the next key
+             * frame; with the filter again once caught up. */
+            h264bsdSkipFilter = done[0].type == AALINK_PICTURE && ndone - 1 >= AA_SKIP_FILTER;
+#endif
             /* Shown only when no newer picture is waiting: every one has
              * to be decoded (the next is made of it), but showing one
              * that is replaced at once is 40 ms for nothing. */
@@ -2060,6 +2464,15 @@ static void report(void)
     say(0xd6, 4, sound_stalls, (u32)sound_stalled);
     say(0xd7, 0, wheel_changes, can_lost());
     say(0xd7, 1, (u32)car_ignition(), (u32)car_wheel());
+    /* The faceplate's line: overruns cleared (the kit's panel_getc),
+     * and whether the controller is up. */
+    say(0xde, 0, panel_overruns, (u32)panel_online());
+    /* (To the bridge: this viewer takes the sound as ADPCM, aalink.h.) */
+    if (link_up && !dead)
+        send_input(AALINK_IN_ADPCM);
+#ifdef AA_SKIP_FILTER
+    say(0xde, 1, h264bsdFilterSkipped, AA_SKIP_FILTER);
+#endif
     report_log(dt, last_frames, last_bytes);
     last_frames = frames;
     last_bytes = bytes_in;
@@ -2122,6 +2535,140 @@ static int begin(void)
     }
     return 0;
 }
+
+/* The bridge's firmware and version from its state sector (aalink.h,
+ * AALINK_CTL_O_BRIDGE), on the screen and on CAN (0xdc 2). */
+static void bridge_version(void)
+{
+    static u8 b[512];
+    char text[48], *q = put_str(text, "BRIDGE ");
+    u32 i, commit = 0, dirty = 0, digits = 0;
+    if (read_state(b, 0))
+        return;
+    if (!b[AALINK_CTL_O_BRIDGE])
+        q = put_str(q, "OLDER THAN ITS VERSION'S REPORT");
+    for (i = 0; i < AALINK_BRIDGE_LEN && b[AALINK_CTL_O_BRIDGE + i]; i++) {
+        char c = (char)b[AALINK_CTL_O_BRIDGE + i];
+        *q++ = c >= 'a' && c <= 'z' ? (char)(c - 32) : c;
+    }
+    *q = 0;
+    /* The commit: the hex digits after the last space. */
+    for (i = 0; i < AALINK_BRIDGE_LEN && b[AALINK_CTL_O_BRIDGE + i]; i++) {
+        char c = (char)b[AALINK_CTL_O_BRIDGE + i];
+        if (c == ' ')
+            commit = digits = 0;
+        else if (c == '+')
+            dirty = 0x8000;
+        else if (digits < 8 && ((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) {
+            commit = commit << 4 | (u32)(c <= '9' ? c - '0' : c - 'a' + 10);
+            digits++;
+        }
+    }
+    line(text);
+    say(0xdc, 2, commit, dirty);
+#ifdef AA_LOG
+    alog("bridge: %s", text);
+#endif
+}
+
+#ifdef AA_YUV_PROBE
+/* ---- the 193's display unit with a YCbCr plane: which setting ----------
+ *
+ * The display unit (an R-Car-like DU: planes at 0xfff80000 + 0x100 n)
+ * takes 8-bit, RGB565 and ARGB1555 planes (format 0-2 in the plane's
+ * mode register, PnMR's low bits); the R-Car DU it resembles has a
+ * fourth, YC (3): two pixels in a 32-bit word, U Y0 V Y1 or Y0 U Y1 V
+ * (PnMR bit 20) and converted to RGB by the unit (PnTC3R bit 8 on the
+ * R-Car).  Nothing of the 193 says so: this shows colour bars through
+ * plane 2 in the top half, in each of four settings for 4 s (twice), and
+ * the same bars through the kit's plane in the bottom half to compare.
+ * The setting's number is on the screen and on CAN (0xdd n: value PnMR,
+ * second PnTC3R). */
+#define YDU 0xfff80000
+#define YPLANE(n) (YDU + 0x100 * (n))
+#define YSTRIDE 832
+#define YLINES 248
+
+static void yuv_probe(void)
+{
+    /* 100% colour bars, BT.601 limited range: white, yellow, cyan,
+     * green, magenta, red, blue, black. */
+    static const u8 bar_y[8] = { 235, 210, 170, 145, 106, 81, 41, 16 };
+    static const u8 bar_u[8] = { 128, 16, 166, 54, 202, 90, 240, 128 };
+    static const u8 bar_v[8] = { 128, 146, 16, 34, 222, 240, 110, 128 };
+    static const u8 bar_rgb[8] = { 215, 210, 35, 30, 185, 180, 5, 0 };  /* the kit's 6x6x6 cube */
+    static const u32 modes[4][2] = {
+        { 0x04004003, 0 }, { 0x04104003, 0 }, { 0x04004003, 0x100 }, { 0x04104003, 0x100 },
+    };
+    u8 *mem = malloc(YSTRIDE * YLINES * 2 + 64);
+    u32 phys, x, y, round, v, was_dppr;
+    volatile u32 *w;
+    if (!mem) {
+        line("YUV TEST: NO MEMORY");
+        return;
+    }
+    phys = (((u32)mem + 31) & ~31u) & 0x1fffffff;
+    w = (volatile u32 *)(phys | 0xa0000000);
+    for (y = 0; y < YLINES; y++) {
+        for (x = 0; x < YSTRIDE; x += 2) {
+            u32 b = x < 16 ? 0 : (x - 16) / 100;
+            if (b > 7)
+                b = 7;
+            w[(y * YSTRIDE + x) / 2] = (u32)bar_u[b] << 24 | (u32)bar_y[b] << 16 | (u32)bar_v[b] << 8 | bar_y[b];
+        }
+        if (!(y % 32))
+            panel_service();
+    }
+    palette();
+    screen_fill(0, 0, screen_width, screen_height, BLACK);
+    for (x = 0; x < 8; x++)
+        screen_fill((int)x * 100, 300, 100, 180, bar_rgb[x]);
+    was_dppr = REG32(YDU + 0x18);
+    for (round = 0; round < 2; round++)
+        for (v = 0; v < 4; v++) {
+            char text[64], *q;
+            REG32(YDU) |= 0x00010000;
+            REG32(YPLANE(2) + 0x00) = modes[v][0];
+            REG32(YPLANE(2) + 0x04) = YSTRIDE;
+            REG32(YPLANE(2) + 0x08) = 0xff;
+            REG32(YPLANE(2) + 0x10) = YSTRIDE;
+            REG32(YPLANE(2) + 0x14) = YLINES;
+            REG32(YPLANE(2) + 0x18) = 0;
+            REG32(YPLANE(2) + 0x1c) = 0;
+            REG32(YPLANE(2) + 0x20) = phys;
+            REG32(YPLANE(2) + 0x24) = phys;
+            REG32(YPLANE(2) + 0x28) = phys;
+            REG32(YPLANE(2) + 0x30) = 0;
+            REG32(YPLANE(2) + 0x34) = 0;
+            REG32(YPLANE(2) + 0x38) = 0x3ff0;
+            REG32(YPLANE(2) + 0x3c) = 0x0fff;
+            REG32(YPLANE(2) + 0x40) = 0;
+            REG32(YPLANE(2) + 0x44) = 0;
+            REG32(YPLANE(2) + 0x48) = 0;
+            REG32(YPLANE(2) + 0x4c) = modes[v][1];
+            REG32(YPLANE(2) + 0x50) = 0x400;
+            /* Plane 2 in front of the kit's plane 6. */
+            REG32(YDU + 0x18) = (was_dppr & 0xfffffff0u) | 0x9;
+            REG32(YDU) &= ~0x00010000u;
+            screen_fill(0, 260, screen_width, 30, BLACK);
+            q = put_str(text, "YUV TEST: SETTING ");
+            q = put_dec(q, v + 1);
+            q = put_str(q, v & 1 ? " (YUYV" : " (UYVY");
+            q = put_str(q, v & 2 ? ", CODE)" : ")");
+            q = put_str(q, round ? "  AGAIN" : "");
+            *q = 0;
+            screen_text(2, 266, text, WHITE, 2);
+            say(0xdd, (u8)v, modes[v][0], modes[v][1]);
+            pause(4000);
+        }
+    REG32(YDU) |= 0x00010000;
+    REG32(YDU + 0x18) = was_dppr;
+    REG32(YPLANE(2)) = 0;
+    REG32(YDU) &= ~0x00010000u;
+    screen_fill(0, 0, screen_width, screen_height, BLACK);
+    free(mem);
+}
+#endif
 
 int main(void)
 {
@@ -2195,6 +2742,13 @@ int main(void)
     if (!ON_193 && h->magic[0] == AA_MAGIC0 && h->magic[1] == AA_MAGIC1 && h->loader_return)
         loader_return_via = h->loader_return;
     line("RNSE SDK: AAVIEWER 1");
+    line("VIEWER " AA_VERSION " " AA_FLAGS_TEXT);
+    line("KIT " AA_KIT_VERSION);
+    say(0xdc, 0, AA_COMMIT, AA_FLAGS_BITS | (AA_DIRTY ? 0x8000 : 0));
+    say(0xdc, 1, AA_KIT_COMMIT, AA_KIT_DIRTY ? 0x8000 : 0);
+#ifdef AA_LOG
+    alog("viewer %s (%s), kit %s", AA_VERSION, AA_FLAGS_TEXT, AA_KIT_VERSION);
+#endif
     line(loader_active() ? "HOLD RETURN 2 S: BACK TO THE LOADER" : "CD EJECT WORKS; NO LOADER TO RETURN TO");
     if (REG32(MMUCR) & 1) {
         line("ADDRESSES ARE TRANSLATED (MMUCR.AT): NOT RUN");
@@ -2207,6 +2761,14 @@ int main(void)
         heap_init((void *)HEAP_193, HEAP_END_193 - HEAP_193);
     else
         heap_init((void *)HEAP, HEAP_END - HEAP);
+#ifdef AA_YUV_PROBE
+    if (ON_193)
+        yuv_probe();
+#endif
+#ifdef AA_YUV
+    if (ON_193 && yuv_setup())
+        line("YUV: NO MEMORY FOR ITS BUFFERS, THE PALETTE AS BEFORE");
+#endif
     h264bsdTimer = micros;
     h264bsdFastCopy = 1;
     /* The faceplate served every few milliseconds while a picture is
@@ -2234,6 +2796,10 @@ int main(void)
     if (!ON_193)
         cache_setup(CCR_EMODE | CCR_ICE | CCR_OCE | CCR_CB);
 
+#ifdef AA_BENCH
+    if (ON_193)
+        bench();
+#endif
     for (;;) {
         while (open_bridge()) {
             line("LOOKING AGAIN IN 3 S");
@@ -2248,6 +2814,7 @@ int main(void)
             *q = 0;
             line(text);
         }
+        bridge_version();
         /* (From the clock: a viewer started again does not begin with
          * the code the bridge saw last, which it would take for a read
          * made again.) */
@@ -2267,7 +2834,7 @@ int main(void)
             /* No more read while the sound has no room for a run of it
              * (the phone sends it as it plays: only a bridge that has
              * kept much of it gives so much at once). */
-            if (sound_room() < RUN * (AALINK_PAYLOAD / 4)) {
+            if (sound_room() < RUN * sound_block_frames) {
                 pause(5);
                 inputs();
                 report(); /* (the reports go on while it waits) */
@@ -2287,7 +2854,7 @@ int main(void)
                     got += (u32)r;
                     want = (s32)(head_hint - next_seq) > 0 ? head_hint - next_seq : 0;
                     sound_pump();
-                } while (want && got < 512 && sound_room() >= RUN * (AALINK_PAYLOAD / 4) && msg_used + RUN * 512 < MSG_ROOM);
+                } while (want && got < 512 && sound_room() >= RUN * sound_block_frames && msg_used + RUN * 512 < MSG_ROOM);
                 if (r > 0 || got)
                     r = (int)got;
             }

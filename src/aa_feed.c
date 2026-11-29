@@ -246,8 +246,10 @@ static void for_the_192(struct aa_feed *f)
     if ((int32_t)(out - f->acked) > 0 && !f->ack_since)
         f->ack_since = ms(f) | 1;
     while ((int32_t)(out - f->acked) > 0 && f->ses.state == AA_S_AUTHED &&
-           (f->backlog < 2 || ms(f) - f->ack_since >= ACK_HOLD_MS)) {
+           (f->backlog < 2 || ms(f) - f->ack_since >= ACK_HOLD_MS) &&
+           (!f->min_ack_ms || ms(f) - f->acked_at >= f->min_ack_ms)) {
         f->ack_since = 0;
+        f->acked_at = ms(f);
         aa_hu_video_ack(&f->ses.hu);
         f->acked++;
         /* Each sent at once: the session's queue holds only a few. */

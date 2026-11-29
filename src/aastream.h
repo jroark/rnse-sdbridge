@@ -45,9 +45,14 @@ struct aastream {
     volatile uint32_t input_in, input_out;
     int input_seq;                /* the last event's code, -1 none */
     uint32_t inputs;
+    /* The bridge's version for the state sector (AALINK_CTL_O_BRIDGE). */
+    char version[AALINK_BRIDGE_LEN];
 };
 
 void aastream_init(struct aastream *s, void *ring, uint32_t blocks);
+/* The bridge's firmware and version, said in the state sector (cut to
+ * AALINK_BRIDGE_LEN bytes; kept across aastream_init). */
+void aastream_set_version(struct aastream *s, const char *v);
 /* Payload bytes that can be added before the ring is full. */
 uint32_t aastream_room(const struct aastream *s);
 /* A message on channel ch (0 video, 1-3 sound): type AALINK_CONFIG or

@@ -121,6 +121,12 @@ fn card(stream: &std::path::Path) -> Option<Vec<u8>> {
 /// The same with `ms` milliseconds of a 1 kHz tone as the phone's media
 /// sound, between the pictures and after them.
 fn card_with_sound(stream: &std::path::Path, ms: u32) -> Option<Vec<u8>> {
+    card_with_sound_as(stream, ms, false)
+}
+
+/// The same with the sound as IMA ADPCM (aaviewer/adpcm.h), as the picow
+/// board sends it to a viewer that takes it.
+fn card_with_sound_as(stream: &std::path::Path, ms: u32, adpcm: bool) -> Option<Vec<u8>> {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -135,6 +141,9 @@ fn card_with_sound(stream: &std::path::Path, ms: u32) -> Option<Vec<u8>> {
     let image = dir.join("card.img");
     let mut run = std::process::Command::new(&tool);
     run.arg(&image).arg(stream);
+    if adpcm {
+        run.env("RNSE_ADPCM", "1");
+    }
     if ms > 0 {
         run.arg(ms.to_string());
     }
@@ -1016,4 +1025,138 @@ fn viewer_starts_a_newer_viewer_from_the_card_on_the_193() {
     let after = m.cpu.io.navi.as_ref().unwrap().sdhi.cards[1].as_ref().unwrap().image().unwrap().to_vec();
     let said = String::from_utf8_lossy(&after[place(0)..place(0) + 2048]).into_owned();
     assert!(said.contains("screen: THIS VIEWER IS THE CARD'S"), "{}", said);
+}
+
+/// The 193's picture in the display unit's YC plane (-DAA_YUV): drawn
+/// through the store queues (-DAA_YUV_SQ) it is the same, byte for byte,
+/// as drawn a word at a time: each shown buffer's CRC-32 (the viewer says
+/// it in -DAA_YUV_CRC builds) after the stream's last picture.
+#[test]
+fn viewer_yuv_through_the_store_queues_is_the_same_on_the_193() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let sdk = std::env::var_os("RNSE_SDK").map(std::path::PathBuf::from).unwrap_or_else(|| root.join("../rnse-sdk"));
+    let build = |flags: &str| -> Option<Vec<u8>> {
+        let _one = BUILDING_193.lock().unwrap_or_else(|e| e.into_inner());
+        let out = std::process::Command::new("sh").arg(sdk.join("build.sh")).arg("193").arg(root.join("aaviewer"))
+            .env("EXTRA_CFLAGS", flags).output().ok()?;
+        if !out.status.success() {
+            let text = String::from_utf8_lossy(&out.stderr);
+            assert!(text.contains("gcc: not found") || text.contains("gcc: command not found"), "build: {}", text);
+            return None;
+        }
+        Some(std::fs::read(sdk.join("out/aaviewer-193.bin")).unwrap())
+    };
+    let run = |program: &[u8]| -> Vec<String> {
+        let card = card(&root.join("tests/data/margin.264")).unwrap();
+        let mut m = start_193(program, card);
+        let ms = m.cycles_per_ms();
+        let decoded = |m: &Machine| console(m).lines().filter(|l| l.starts_with("aaviewer: frame ")).count();
+        for _ in 0..600 {
+            if decoded(&m) >= 12 {
+                break;
+            }
+            assert_eq!(m.run(100 * ms), Stop::Budget, "{:?}: {}", m.cpu.fault, console(&m));
+        }
+        // (The last picture shown too.)
+        assert_eq!(m.run(1000 * ms), Stop::Budget, "{:?}: {}", m.cpu.fault, console(&m));
+        assert!(decoded(&m) >= 12, "{}", console(&m));
+        console(&m).lines().filter_map(|l| l.strip_prefix("aaviewer: yuv crc ")).map(|c| c.trim().to_string()).collect()
+    };
+    let Some(words) = build("-DAA_CRC -DAA_YUV_CRC -DAA_YUV=1") else { return };
+    let Some(queues) = build("-DAA_CRC -DAA_YUV_CRC -DAA_YUV=1 -DAA_YUV_SQ") else { return };
+    if card(&root.join("tests/data/margin.264")).is_none() {
+        return;
+    }
+    // (How many of the pictures are drawn depends on the time each build
+    // takes; the last is the stream's last in both.)
+    let (a, b) = (run(&words), run(&queues));
+    assert!(!a.is_empty() && !b.is_empty(), "{:?} {:?}", a, b);
+    assert_eq!(a.last(), b.last(), "{:?} {:?}", a, b);
+    assert_ne!(a.last().unwrap(), "0");
+}
+
+/// The bench (-DAA_BENCH) on the 193: BENCH.264 from a card in the
+/// unit's slot 1 decoded whole at the start, every picture right (the
+/// same CRC-32s as ffmpeg's), the result said, and the viewer then goes
+/// on to the bridge as without it.
+#[test]
+fn viewer_bench_on_the_193() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let sdk = std::env::var_os("RNSE_SDK").map(std::path::PathBuf::from).unwrap_or_else(|| root.join("../rnse-sdk"));
+    let program = {
+        let _one = BUILDING_193.lock().unwrap_or_else(|e| e.into_inner());
+        let Ok(out) = std::process::Command::new("sh").arg(sdk.join("build.sh")).arg("193").arg(root.join("aaviewer"))
+            .env("EXTRA_CFLAGS", "-DAA_CRC -DAA_BENCH").output() else { return };
+        if !out.status.success() {
+            let text = String::from_utf8_lossy(&out.stderr);
+            assert!(text.contains("gcc: not found") || text.contains("gcc: command not found"), "build: {}", text);
+            return;
+        }
+        std::fs::read(sdk.join("out/aaviewer-193.bin")).unwrap()
+    };
+    let stream = std::fs::read(root.join("tests/data/margin.264")).unwrap();
+    let want: Vec<String> = std::fs::read_to_string(root.join("tests/data/margin.crc")).unwrap()
+        .lines().map(|l| l.trim().to_ascii_lowercase()).filter(|l| !l.is_empty()).collect();
+    let Some(bridge) = card(&root.join("tests/data/margin.264")) else { return };
+    let bench = rnse::fat::card("BENCH", &[rnse::fat::Entry::file("BENCH.264", stream)], None).unwrap();
+    let mut m = start_193(&program, bridge);
+    assert!(m.insert_card(1, rnse::dev::sdhi::Card::from_bytes(bench).unwrap()));
+    let ms = m.cycles_per_ms();
+    for _ in 0..600 {
+        if console(&m).contains("BRIDGE IN SLOT 2") {
+            break;
+        }
+        assert_eq!(m.run(100 * ms), Stop::Budget, "{:?}: {}", m.cpu.fault, console(&m));
+    }
+    let text = console(&m);
+    assert!(text.contains(&format!("BENCH: {} PICTURES IN ", want.len())), "{}", text);
+    assert!(text.contains("BRIDGE IN SLOT 2"), "{}", text);
+    let got: Vec<String> = text.lines().filter_map(|l| l.strip_prefix("aaviewer: frame "))
+        .filter_map(|l| l.split(" crc ").nth(1)).map(|c| c.trim().to_ascii_lowercase()).take(want.len()).collect();
+    assert_eq!(got.len(), want.len(), "{}", text);
+    for (i, (g, w)) in got.iter().zip(want.iter()).enumerate() {
+        assert_eq!(g.trim_start_matches('0'), w.trim_start_matches('0'), "frame {}: {}", i, text);
+    }
+}
+
+/// The phone's sound as IMA ADPCM on the 193 (aalink.h's *_ADPCM types,
+/// from a board that has heard the viewer take them): the 1 kHz tone
+/// heard, at the levels sent (the left at half the right's), with no gap.
+/// (ADPCM's own error is not the PCM test's: no test of each step here.)
+#[test]
+fn viewer_plays_adpcm_sound_on_the_193() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let Some(program) = build_193() else { return };
+    let Some(card) = card_with_sound_as(&root.join("tests/data/margin.264"), 3000, true) else { return };
+    let mut m = start_193(&program, card);
+    m.speaker = Some(Vec::new());
+    let ms = m.cycles_per_ms();
+    for _ in 0..60 {
+        if console(&m).contains("BRIDGE IN SLOT") {
+            break;
+        }
+        assert_eq!(m.run(100 * ms), Stop::Budget, "{:?}: {}", m.cpu.fault, console(&m));
+    }
+    assert!(m.panel_knob("volume", 18));
+    for _ in 0..60 {
+        assert_eq!(m.run(100 * ms), Stop::Budget, "{:?}: {}", m.cpu.fault, console(&m));
+    }
+    let text = console(&m);
+    assert!(text.contains("aaviewer: frame 11 "), "{}", text);
+    let heard = m.speaker.take().unwrap();
+    let right: Vec<i16> = heard.iter().skip(1).step_by(2).copied().collect();
+    let left: Vec<i16> = heard.iter().step_by(2).copied().collect();
+    let from = right.iter().position(|v| v.abs() > 8000).unwrap_or_else(|| panic!("no tone heard ({} samples): {}", right.len(), text));
+    let tone = &right[from..(from + 110_250).min(right.len())];
+    assert!(tone.len() >= 88_200, "only {} samples of the tone: {}", tone.len(), text);
+    let pitches: Vec<u32> = tone.chunks(22_050).map(|c| 2 * c.windows(2).filter(|w| w[0] < 0 && w[1] >= 0).count() as u32).collect();
+    for p in &pitches[..pitches.len() - 1] {
+        assert!(p.abs_diff(1000) <= 8, "1 kHz each half second: {:?}", pitches);
+    }
+    let peak = tone.iter().map(|v| i32::from(*v).abs()).max().unwrap();
+    assert!(peak > 15_000 && peak < 18_500, "peak {}", peak);
+    let lpeak = left[from..from + tone.len()].iter().map(|v| i32::from(*v).abs()).max().unwrap();
+    assert!((lpeak * 2 - peak).abs() < peak / 10, "left {} right {}", lpeak, peak);
+    let gaps: Vec<u32> = text.lines().filter_map(|l| l.split(" gaps ").nth(1)).filter_map(|n| n.split(';').next()?.trim().parse().ok()).collect();
+    assert!(!gaps.is_empty() && gaps.iter().all(|&g| g == 0), "gaps: {:?}", gaps);
 }

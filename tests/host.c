@@ -13,6 +13,7 @@
 #include "../src/volume.h"
 #include "../src/aap.h"
 #include "../src/aastream.h"
+#include "../aaviewer/adpcm.h"
 
 static int failures;
 #define CHECK(c) do { if (!(c)) { printf("%s:%d: %s\n", __FILE__, __LINE__, #c); failures++; } } while (0)
@@ -798,6 +799,25 @@ static void tone(struct aastream *st, uint32_t frames)
         buf[4 * i + 1] = (uint8_t)((v / 2) >> 8);
         buf[4 * i + 2] = (uint8_t)v;
         buf[4 * i + 3] = (uint8_t)(v >> 8);
+    }
+    /* (With RNSE_ADPCM set: as IMA ADPCM, as the picow board sends it
+     * to a viewer that takes it: aaviewer/adpcm.h.) */
+    if (getenv("RNSE_ADPCM")) {
+        static struct adpcm state[2];
+        static uint8_t code[2 * ADPCM_HEADER + 2400];
+        uint32_t o = 0;
+        adpcm_put_header(&state[0], code);
+        adpcm_put_header(&state[1], code + ADPCM_HEADER);
+        o = 2 * ADPCM_HEADER;
+        for (i = 0; i < frames; i++) {
+            int l = adpcm_encode(&state[0], (int16_t)(buf[4 * i] | buf[4 * i + 1] << 8));
+            int r = adpcm_encode(&state[1], (int16_t)(buf[4 * i + 2] | buf[4 * i + 3] << 8));
+            code[o++] = (uint8_t)(l | r << 4);
+        }
+        aastream_begin(st, 1, AALINK_SOUND_MEDIA_ADPCM, 0);
+        aastream_add(st, 1, code, o);
+        aastream_end(st, 1);
+        return;
     }
     aastream_begin(st, 1, AALINK_SOUND_MEDIA, 0);
     aastream_add(st, 1, buf, 4 * frames);
