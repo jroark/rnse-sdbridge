@@ -351,6 +351,7 @@ void kit_pcm_stream_ready(void);
 static s16 *ring;
 static u32 ring_frames, ring_blocks;
 static int ring_dsp, ring_runs;
+static s16 *ring_block;
 
 int pcm_start(int dsp)
 {
@@ -385,13 +386,24 @@ s16 *pcm_stream_block(void)
         kit_pcm_stop();
         ring_runs = 0;
     }
-    return ring_runs ? kit_pcm_stream_block() : 0;
+    ring_block = ring_runs ? kit_pcm_stream_block() : 0;
+    return ring_block;
 }
 
+/* The block the viewer has filled: written back from the processor's
+ * cache before the DMA channel, which reads the RAM itself, gets to it.
+ * (This program's RAM is cached with copy-back; on a bench 193 the
+ * phone's sound stuttered without this, 2026-11-29.) */
 void pcm_stream_ready(void)
 {
-    if (ring_runs)
-        kit_pcm_stream_ready();
+    if (!ring_runs)
+        return;
+    if (ring_block) {
+        u32 line = (u32)ring_block & ~31u, end = (u32)ring_block + ring_frames * 4;
+        for (; line < end; line += 32)
+            __asm__ volatile("ocbwb @%0" : : "r"(line));
+    }
+    kit_pcm_stream_ready();
 }
 
 /* The decoder's memory: what is left of this program's RAM, whatever

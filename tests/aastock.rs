@@ -155,6 +155,12 @@ fn started(image: &[u8], program: &[u8], card: Option<Vec<u8>>) -> Machine {
     let index = fw::IndexInfo::from_disc(&new, "V575").unwrap();
     let mut m = Machine::for_model(Model::Rnse193);
     m.echo_console = std::env::var_os("RNSE_LINK_ECHO").is_some();
+    // The caches as on a unit (the program is in RAM the processor
+    // caches with copy-back, and the sound and display hardware read
+    // that RAM past the cache), unless RNSE_AASTOCK_NOCACHE.
+    if std::env::var_os("RNSE_AASTOCK_NOCACHE").is_none() {
+        m.cache_model();
+    }
     m.install_boot_stub("V575");
     m.install(v, &index);
     if let Some(card) = card {

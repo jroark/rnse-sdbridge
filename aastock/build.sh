@@ -11,7 +11,10 @@ set -e
 cd "$(dirname "$0")"
 CROSS=${CROSS:-sh4-linux-gnu-}
 LOAD=${LOAD:-0x80b06000}      # behind APFM of V575 0320: rnse's fw::staged_place
-RAM=${RAM:-0x8cb00000}        # above where the boot ROM's pool stands behind APFM's own claim at the second stage (0x0caf0fe8, read on a unit with 1050): main.c's claim checks
+# In the address range the stock software has copy-back caching for
+# (CCR 0x101 on a unit: P0, not P1), as its own application runs there:
+# the decoder was far slower with every store going to memory.
+RAM=${RAM:-0x0cb00000}        # above where the boot ROM's pool stands behind APFM's own claim at the second stage (0x0caf0fe8, read on a unit with 1050): main.c's claim checks
 RAMSIZE=${RAMSIZE:-0x600000}  # taken from what becomes the stock OS's heap
 viewer=${1:-${RNSE_SDK:-../../rnse-sdk}/out/aaviewer-193.bin}
 mkdir -p out

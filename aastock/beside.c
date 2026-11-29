@@ -108,8 +108,14 @@ void beside_yuv(u32 at, u32 mode, u32 word_4c)
         beside_picture();
 }
 
+/* For whoever draws into the surface (shim.c): it is drawn to through
+ * the processor's cache, which the display unit does not see; the task
+ * writes it back (beside_task). */
+static volatile u32 surface_drawn;
+
 u16 *beside_surface(void)
 {
+    surface_drawn = 1;
     return surface;
 }
 
@@ -144,6 +150,12 @@ void beside_task(void)
         }
     }
     aa_sound_task();
+    if (surface_drawn) {
+        u32 line = (u32)surface & ~31u, end = (u32)surface + sizeof surface;
+        surface_drawn = 0;
+        for (; line < end; line += 32)
+            __asm__ volatile("ocbwb @%0" : : "r"(line));
+    }
     if (gone) {
         gone = 0;
         picture = picture_seen = 0;
