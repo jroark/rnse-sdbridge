@@ -1,12 +1,12 @@
 ! aadiag (diag.c): the diagnostic resident behind the stock module
-! APFM.  The stock software calls diag_stage1 and diag_stage3 at the
-! first and third stage of its start; no word of it is changed.
+! APFM.  The stock software calls diag_stage2 and diag_stage3 at the
+! second and third stage of its start; no word of it is changed.
 
         .section .head, "ax"
         .ascii  "RNST"
         .long   _program
-        .long   diag_stage1
         .long   0
+        .long   diag_stage2
         .long   diag_stage3
         .long   0                       ! no patches
 

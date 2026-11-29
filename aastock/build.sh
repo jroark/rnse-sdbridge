@@ -19,6 +19,10 @@ cflags="-g -mb -m4-nofpu -Os -ffreestanding -fno-builtin -fno-pic -fno-stack-pro
 if [ -n "$DIAG" ]; then
     # The diagnostic resident alone (diag.c): out/aadiag.bin.
     RAMSIZE=${DIAG_RAMSIZE:-0x10000}
+    # Above where the pool stands behind APFM's own claim at the second
+    # stage (0x0caf0fe8 in the emulator, 10AA and 1050), with room for a
+    # unit's to stand a little higher: diag_stage2 checks.
+    RAM=${DIAG_RAM:-0x8cb00000}
     ${CROSS}gcc $cflags -c -o out/diag_start.o diag_start.S
     ${CROSS}gcc $cflags -c -o out/diag.o diag.c
     ${CROSS}ld -EB --no-warn-rwx-segments --gc-sections -T link.ld --defsym LOAD=$LOAD --defsym RAM=$RAM --defsym RAMSIZE=$RAMSIZE -o out/aadiag.elf out/diag_start.o out/diag.o

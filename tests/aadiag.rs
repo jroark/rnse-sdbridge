@@ -122,12 +122,12 @@ fn diag_answers_beside_the_stock_software() {
         assert_eq!(m.run(30_000 * ms), Stop::Budget, "{:?}", m.cpu.fault);
     }
     assert!(m.render().2 == stock.render().2, "the screen with the resident and without");
-    assert!(m.can().tx.iter().any(|f| f.id == 0x7f8 && f.data[0] == 0xb3 && f.data[1] == 2), "no record of its start");
+    assert!(m.can().tx.iter().any(|f| f.id == 0x7f8 && f.data[0] == 0xb3 && f.data[1] == 3), "no record of its start");
     assert!(m.can().tx.iter().any(|f| f.id == 0x7f8 && f.data[0] == 0xb2), "no record of its clock");
 
     // What it is.
     let (a, _) = ask(&mut m, 1, 0x05, [0, 0, 0, 0, 0, 0], 1);
-    assert_eq!((a.len(), a[0][1], value(&a[0])), (1, 0, 2), "INFO 0: {:02x?}", a);
+    assert_eq!((a.len(), a[0][1], value(&a[0])), (1, 0, 3), "INFO 0: {:02x?}", a);
     let (a, _) = ask(&mut m, 2, 0x05, [6, 0, 0, 0, 0, 0], 1);
     assert_eq!((a[0][1], value(&a[0])), (0, 3), "INFO 6: {:02x?}", a);
     // Three long words of the OS module's header: " V57510AA\r\n".
@@ -247,7 +247,7 @@ fn diag_is_installed_and_taken_out_by_the_stock_update() {
     let mut m = machine(&there, Some(with.clone()), None);
     let ms = m.cycles_per_ms();
     assert_eq!(m.run(20_000 * ms), Stop::Budget, "{:?}", m.cpu.fault);
-    assert!(m.can().tx.iter().any(|f| f.id == 0x7f8 && f.data[0] == 0xb3 && f.data[1] == 2), "no record of the installed resident's start");
+    assert!(m.can().tx.iter().any(|f| f.id == 0x7f8 && f.data[0] == 0xb3 && f.data[1] == 3), "no record of the installed resident's start");
     let (a, _) = ask(&mut m, 1, 0x05, [6, 0, 0, 0, 0, 0], 1);
     assert_eq!((a.len(), value(&a[0])), (1, 3), "INFO 6 from the installed resident: {:02x?}", a);
 

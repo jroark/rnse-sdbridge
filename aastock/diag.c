@@ -4,7 +4,7 @@
  * Packed behind the stock module APFM like aastock (rnse's
  * docs/firmware-format.md, "A program behind a module"), it changes no
  * word of the stock software, starts no task and reads no key.  At
- * stage 1 it claims a little RAM as the stock modules claim theirs; at
+ * stage 2 it claims a little RAM as the stock modules claim theirs; at
  * stage 3 it puts itself in front of the stock software's tick
  * handler; from the tick it answers requests on two mailboxes of the
  * CAN controller that the stock software leaves unused.
@@ -51,7 +51,7 @@ typedef unsigned int u32;
 #define REG16(a) (*(volatile u16 *)(a))
 #define REG32(a) (*(volatile u32 *)(a))
 
-#define VERSION 2
+#define VERSION 3
 #define MARK 0x53494445u
 #define REQUEST 0x7f2
 #define ANSWER 0x7f3
@@ -81,6 +81,10 @@ extern u32 _data_load[], _data_start[], _data_end[], _bss_end[], _ram_end[];
 #define PHYS(a) ((u32)(a) & 0x1fffffff)
 #define RUNS 0x41414447u    /* "AADG": the RAM is ours and set up */
 u32 diag_mark;
+/* For a reader of this RAM (rnse-sdk's examples/dump193) when nothing
+ * is heard: the pool's break found at stage 2, and at stage 3 the stock
+ * software's table of handlers and the tick handler in it. */
+u32 pool_was, stage3_table, stage3_old;
 
 /* For start.S: the stack pointer of what the tick interrupted, the
  * resident's own stack, and the stock software's handler. */
@@ -442,24 +446,31 @@ static int known_build(void)
     return 0;
 }
 
-/* Stage 1: the RAM, claimed from the boot ROM's pool as the stock
- * modules claim theirs (services 4 and 5 of TRAPA #62), if the stock
- * software is a build this program knows and the pool stands where the
- * program is linked.  Otherwise nothing is done here or later, and the
- * unit is the stock unit. */
-int diag_stage1(void)
+/* Stage 2: the RAM, claimed from the boot ROM's pool where and as the
+ * stock modules claim theirs (services 4 and 5 of TRAPA #62; this runs
+ * behind APFM's own functions of the stage, which have claimed APFM's),
+ * if the stock software is a build this program knows and the pool
+ * stands below where the program is linked and near it.  Otherwise
+ * nothing is done here or later, and the unit is the stock unit.
+ *
+ * Not at stage 1: a claim made there did not hold on a bench 193
+ * (2026-11-28, software 1050).  The operating system's own pool header
+ * was found in the claimed RAM afterwards: on a unit the pool is not
+ * yet where the modules take from it when the first stage runs. */
+int diag_stage2(void)
 {
     u32 at, *from = _data_load, *to = _data_start;
     if (!known_build())
         return 0;
     at = rom_call(4, 0, 0);
-    if (at > PHYS(_data_start) || PHYS(_data_start) - at >= 0x40)
+    if (at > PHYS(_data_start) || PHYS(_data_start) - at >= 0x100000)
         return 0;
     rom_call(5, 0, PHYS(_ram_end));
     while (to < _data_end)
         *to++ = *from++;
     while (to < _bss_end)
         *to++ = 0;
+    pool_was = at;
     diag_mark = RUNS;
     return 0;
 }
@@ -475,6 +486,8 @@ int diag_stage3(void)
         return 0;
     t = table();
     old = t && ((u32)t >> 24) == 0x8e ? t[0x400 / 0x20] : 0;
+    stage3_table = (u32)t;
+    stage3_old = old;
     if ((old >> 24) != 0x80)
         return 0;
     sr = sr_get();
