@@ -204,6 +204,15 @@ static void take_over(void)
 #define STOCK_KEY_REPORT ((int (*)(u8 *))0x805fb0cc)
 #define STOCK_KNOB_REPORT ((int (*)(u8 *))0x805fb148)
 #define BIT(keys, k) ((keys)[(k) / 8] & (1 << ((k) % 8)))
+/* The function keys beside the display (RADIO, NAME, TEL, NAV, INFO in
+ * the report's first byte, CAR and SETUP in its second) are the stock
+ * software's whatever is in front: one of them pressed while Android
+ * Auto is brings the stock screens back and is the stock software's
+ * key like any other (the user's wish, 2026-11-29); so is MEDIA let go
+ * before HOLD_MS.  MEDIA held brings Android Auto in front again. */
+#define FUNCTION_0 0xae
+#define FUNCTION_1 0xc0
+static volatile u32 to_stock;       /* the task's to do: the stock screens in front */
 static u32 media_down, media_since, media_long;
 static volatile u32 media_up_due, media_up_at;
 volatile int aa_knob;       /* the select knob's detents while Android Auto is in front */
@@ -236,7 +245,7 @@ static void for_stock(u8 *keys)
     int i;
     for (i = 0; i < 6; i++)
         keys[i] = aa_key_state[i];
-    if (beside_front())
+    if (beside_front() && !to_stock)
         for (i = 0; i < 6; i++)
             keys[i] &= i == KEY_DISPLAY / 8 ? 1 << (KEY_DISPLAY % 8) : i == KEY_CD_EJECT / 8 ? 1 << (KEY_CD_EJECT % 8) : 0;
     keys[KEY_MEDIA / 8] &= ~(1 << (KEY_MEDIA % 8));
@@ -252,8 +261,10 @@ int aa_key_report(u8 *keys)
 #endif
     if (aa_mark != RUNS || fired)
         return STOCK_KEY_REPORT(keys);
+    if (beside_front() && ((keys[0] & ~aa_key_state[0] & FUNCTION_0) || (keys[1] & ~aa_key_state[1] & FUNCTION_1)))
+        to_stock = 1;
     for (i = 0; i < 6; i++) {
-        if (beside_front())
+        if (beside_front() && !to_stock)
             key_latch[i] |= keys[i] & ~aa_key_state[i];
         aa_key_state[i] = keys[i];
     }
@@ -266,7 +277,9 @@ int aa_key_report(u8 *keys)
         }
     } else if (media_down) {
         media_down = 0;
-        tap = !media_long && !beside_front();
+        tap = !media_long;
+        if (tap && beside_front())
+            to_stock = 1;
     }
     for_stock(keys);
     if (tap) {
@@ -296,7 +309,7 @@ int aa_knob_report(u8 *knobs)
  * while Android Auto is in front, and never MEDIA. */
 int aa_key(int key)
 {
-    return beside_front() && key != KEY_MEDIA && key < 48 && BIT(aa_key_state, key) != 0;
+    return beside_front() && !to_stock && key != KEY_MEDIA && key < 48 && BIT(aa_key_state, key) != 0;
 }
 
 int aa_key_pressed(int key)
@@ -400,7 +413,13 @@ static void task(void)
 #ifdef AA_BESIDE
         if (toggle) {
             toggle = 0;
+            to_stock = 0;
             beside_show(!beside_front());
+        }
+        if (to_stock) {
+            if (beside_front())
+                beside_show(0);
+            to_stock = 0;
         }
         beside_task();
         continue;

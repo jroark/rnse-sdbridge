@@ -326,8 +326,10 @@ fn aa_beside_stock_decodes() {
     assert!(m.render().2 != stock, "the phone's picture is not on the screen");
     assert!(!console(&m).contains("sd2_state = 2"), "the stock software took the bridge for a card of its own: {}", console(&m));
 
-    // The stock software went on meanwhile, and has its screens and keys back.
-    press(&mut m, "SETUP", 300);
+    // The stock software went on meanwhile, and has its screens and keys
+    // back (a key that is Android Auto's while that is in front first:
+    // the stock software is to know nothing of it).
+    press(&mut m, "NEXT", 300);
     assert_eq!(m.run(2_000 * ms), Stop::Budget, "{:?}", m.cpu.fault);
     press(&mut m, "MEDIA", 1_700);
     assert_eq!(m.run(2_000 * ms), Stop::Budget, "{:?}", m.cpu.fault);
@@ -517,7 +519,7 @@ fn beside_long_media_toggles_and_the_keys_stay_out() {
     assert!(ours(&mut m), "the viewer's screen is not in front");
 
     // Keys and the select knob while it is in front: not the stock software's.
-    for key in ["SETUP", "MEDIA", "NAV", "RETURN"] {
+    for key in ["NEXT", "PREV", "SOFT_TL", "RETURN"] {
         press(&mut m, key, 300);
         assert_eq!(m.run(2_000 * ms), Stop::Budget, "{:?}", m.cpu.fault);
     }
@@ -525,15 +527,28 @@ fn beside_long_media_toggles_and_the_keys_stay_out() {
     assert_eq!(m.run(2_000 * ms), Stop::Budget, "{:?}", m.cpu.fault);
     assert!(ours(&mut m), "still in front");
 
+    // A function key is the stock software's all the same: its screens
+    // come back, with what the key does there (SETUP, its settings).
+    press(&mut m, "SETUP", 300);
+    assert_eq!(m.run(5_000 * ms), Stop::Budget, "{:?}", m.cpu.fault);
+    assert!(console(&m).matches("aastock: the stock screens in front").count() == 1, "{}", console(&m));
+    assert!(!ours(&mut m) && m.render().2 != stock, "SETUP did not bring the stock software's settings");
+    press(&mut m, "RETURN", 300);
+    assert_eq!(m.run(5_000 * ms), Stop::Budget, "{:?}", m.cpu.fault);
+    press(&mut m, "MEDIA", 1_700);
+    assert_eq!(m.run(1_000 * ms), Stop::Budget, "{:?}", m.cpu.fault);
+    assert!(ours(&mut m), "in front again by MEDIA held");
+
     press(&mut m, "MEDIA", 1_700);
     assert_eq!(m.run(2_000 * ms), Stop::Budget, "{:?}", m.cpu.fault);
-    assert!(console(&m).contains("aastock: the stock screens in front"), "{}", console(&m));
-    assert!(m.render().2 == stock, "the stock screen is not as it was before Android Auto was in front");
+    assert!(console(&m).matches("aastock: the stock screens in front").count() == 2, "{}", console(&m));
+    assert!(!ours(&mut m), "the stock screens are not in front");
+    let before = m.render().2;
 
     press(&mut m, "MEDIA", 300);
     assert_eq!(m.run(5_000 * ms), Stop::Budget, "{:?}", m.cpu.fault);
     let media = m.render().2;
-    assert!(media != stock, "a short MEDIA afterwards is the stock software's");
+    assert!(media != before, "a short MEDIA afterwards is the stock software's");
     press(&mut m, "SETUP", 300);
     assert_eq!(m.run(5_000 * ms), Stop::Budget, "{:?}", m.cpu.fault);
     assert!(m.render().2 != media, "and so is SETUP after it");

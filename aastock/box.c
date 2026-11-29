@@ -15,6 +15,14 @@
  *   b6 n  SPC[4] PR[2]     every 20 ms from the tick: where the tick
  *                          interrupted the stock software (n counts),
  *                          and the low half of that program's PR
+ *   b4 n  value[4] ms[2]   a register of the sound path, when it is not
+ *                          what it was 10 ms before (box_watch; n as
+ *                          `watched` has them: 0 the sound interface's
+ *                          control, 1 its status' upper half, 2 the
+ *                          mute line's port, 3 0xff90301c, 4 the
+ *                          modules' enables, 5 the DMA channel's
+ *                          control, 6 its interrupts' mask, 7 its
+ *                          status without the set's bits)
  *   b5 n  six characters   a line of the viewer's console (box_text): n
  *                          = the line's number in its high three bits
  *                          and the piece's in the low five
@@ -131,6 +139,33 @@ static void drain(void)
         ;
 }
 
+/* The sound path's registers, read (never written) every 10 ms, for a
+ * sound that stutters beside the stock software (a bench 193,
+ * 2026-11-29): whether anything changes them while it plays. */
+static const struct {
+    u32 at, mask;
+} watched[] = {
+    { 0xff984000, 0xffffffff }, { 0xff984004, 0xffff0000 }, { 0xff93e008, 0x00002000 }, { 0xff90301c, 0xffffffff },
+    { 0xff9900b8, 0x00000070 }, { 0xff8011ac, 0xffffffff }, { 0xff801418, 0x000000c0 }, { 0xff8011b4, 0xffffff9f },
+};
+static u32 watch_was[sizeof watched / sizeof watched[0]], watch_said;
+
+static void box_watch(void)
+{
+    u32 i;
+    for (i = 0; i < sizeof watched / sizeof watched[0]; i++) {
+        u32 v = REG32(watched[i].at) & watched[i].mask;
+        if (v == watch_was[i])
+            continue;
+        watch_was[i] = v;
+        /* (Not more than 20 a second, and the beats keep their room.) */
+        if (watch_said < 2 && q_in - q_out < QUEUE / 2) {
+            watch_said++;
+            put(0xb4, (u8)i, v, aa_millis());
+        }
+    }
+}
+
 /* From the tick (main.c's aa_tick), every millisecond: `sp` is the
  * interrupted program's stack as start.S's aa_tick_entry left it (r1,
  * r0, and the stock entry's SPC, SSR and PR). */
@@ -138,6 +173,10 @@ void box_tick(u32 *sp)
 {
     if (++beats % 20 == 0 && q_in - q_out < QUEUE / 2)
         put(0xb6, (u8)(beats / 20), sp[2], sp[4]);
+    if (beats % 10 == 5)
+        box_watch();
+    if (beats % 100 == 0)
+        watch_said = 0;
     pump(50);
 }
 
