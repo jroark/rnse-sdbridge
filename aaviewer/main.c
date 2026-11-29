@@ -617,6 +617,18 @@ static int yuv_setup(void)
     return 0;
 }
 
+#ifdef AA_STOCK
+/* Beside the stock software (../aastock): the plane, its place among
+ * the others and when it is shown are aastock's (beside.c), which is
+ * told the buffer. */
+void beside_yuv(u32 at, u32 mode, u32 word_4c);
+static void yuv_plane(int on, int b)
+{
+    (void)yuv_was_dppr;
+    beside_yuv(on ? yuv_buf[b] : 0, YUV_MODE, YUV_TC3R);
+    yuv_on = on;
+}
+#else
 /* Plane 2 on (in front of the kit's plane 6) showing buffer b, or off. */
 static void yuv_plane(int on, int b)
 {
@@ -652,6 +664,7 @@ static void yuv_plane(int on, int b)
     }
     REG32(YUV_DU) &= ~0x00010000u;
 }
+#endif
 
 #ifdef AA_YUV_SQ
 /* The same through the SH-4's store queues: 8 words (16 pixels) at a
@@ -667,14 +680,33 @@ static void show_yuv(const u8 *pic, u32 w, u32 h)
 {
     const u8 *cb = pic + w * h, *cr = cb + w * h / 4;
     u32 x, y, lines = h < 480 ? h : 480, cols = w < 800 ? w : 800, phys = yuv_buf[yuv_back];
+#ifndef AA_STOCK
     REG32(SQ_QACR0) = ((phys >> 26) & 7) << 2;
     REG32(SQ_QACR1) = ((phys >> 26) & 7) << 2;
+#endif
     for (y = 0; y < lines; y++) {
         const u8 *py = pic + y * w, *pb = cb + (y / 2) * (w / 2), *pr = cr + (y / 2) * (w / 2);
         u32 a = phys + ((YUV_TOP + y) * YUV_STRIDE + YUV_LEFT) * 2;
         volatile u32 *sq = (volatile u32 *)(0xe0000000 | (a & 0x03ffffe0));
+#ifdef AA_STOCK
+        /* Beside the stock software, whose navigation uses a store
+         * queue too: a line at a time with interrupts held off and the
+         * queues' address registers as they were afterwards, so that
+         * nothing of ours is in a queue or a register when anything of
+         * the stock software's runs. */
+        u32 sr, q0, q1;
         if (!(y % 24))
             show_idle();
+        __asm__ volatile("stc sr, %0" : "=r"(sr));
+        __asm__ volatile("ldc %0, sr" : : "r"(sr | 0xf0));
+        q0 = REG32(SQ_QACR0);
+        q1 = REG32(SQ_QACR1);
+        REG32(SQ_QACR0) = ((phys >> 26) & 7) << 2;
+        REG32(SQ_QACR1) = ((phys >> 26) & 7) << 2;
+#else
+        if (!(y % 24))
+            show_idle();
+#endif
         for (x = 0; x + 16 <= cols; x += 16) {
             u32 i;
             for (i = 0; i < 8; i++) {
@@ -686,6 +718,11 @@ static void show_yuv(const u8 *pic, u32 w, u32 h)
             pb += 8;
             pr += 8;
         }
+#ifdef AA_STOCK
+        REG32(SQ_QACR0) = q0;
+        REG32(SQ_QACR1) = q1;
+        __asm__ volatile("ldc %0, sr" : : "r"(sr));
+#endif
     }
 #ifdef AA_YUV_CRC
     /* (The tests: what is in the buffer, the picture's 800 x 480.) */

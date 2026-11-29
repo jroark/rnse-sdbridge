@@ -31,12 +31,15 @@ fn build_as(beside: bool) -> Option<Vec<u8>> {
     if let Some(program) = &built[beside as usize] {
         return program.clone();
     }
+    // RNSE_AASTOCK_FLAGS: more of the viewer's options for a run (its
+    // YCbCr pictures: "-DAA_YUV=1 -DAA_YUV_SQ").
+    let flags = format!("-DAA_CRC {}", std::env::var("RNSE_AASTOCK_FLAGS").unwrap_or_default());
     let program = (|| {
         let here = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
         let sdk = std::env::var_os("RNSE_SDK").map(std::path::PathBuf::from).unwrap_or_else(|| here.join("../rnse-sdk"));
         let sdk = sdk.canonicalize().ok()?;
         let out = std::process::Command::new("sh").arg(sdk.join("build.sh")).arg("193").arg(here.join("aaviewer"))
-            .env("EXTRA_CFLAGS", "-DAA_CRC").current_dir(&sdk).output().ok()?;
+            .env("EXTRA_CFLAGS", &flags).current_dir(&sdk).output().ok()?;
         if !out.status.success() {
             let text = String::from_utf8_lossy(&out.stderr);
             assert!(text.contains("gcc: not found") || text.contains("gcc: command not found"), "build: {}", text);
@@ -47,7 +50,7 @@ fn build_as(beside: bool) -> Option<Vec<u8>> {
         // The ordinary build back, for whoever takes it from there.
         let _ = std::process::Command::new("sh").arg(sdk.join("build.sh")).arg("193").arg(here.join("aaviewer")).current_dir(&sdk).output();
         let out = std::process::Command::new("sh").arg(here.join("aastock/build.sh")).arg(&viewer)
-            .env("EXTRA_CFLAGS", "-DAA_CRC").env("RNSE_SDK", &sdk).envs(beside.then_some(("BESIDE", "1"))).output().unwrap();
+            .env("EXTRA_CFLAGS", &flags).env("RNSE_SDK", &sdk).envs(beside.then_some(("BESIDE", "1"))).output().unwrap();
         std::fs::remove_file(&viewer).ok();
         assert!(out.status.success(), "aastock/build.sh: {}", String::from_utf8_lossy(&out.stderr));
         Some(std::fs::read(here.join("aastock/out/aastock.bin")).unwrap())

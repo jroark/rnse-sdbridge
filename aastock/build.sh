@@ -60,7 +60,7 @@ if [ -n "$BESIDE" ]; then
         --redefine-sym sdhi_read_multi=kit_sdhi_read_multi --weaken "$here/out/kithw0.o" "$here/out/kithw.o"
     ${CROSS}objcopy --globalize-symbol=kit_sdhi_start --globalize-symbol=kit_sdhi_read --globalize-symbol=kit_sdhi_read_multi "$here/out/kithw.o"
     more="$more out/kithw.o out/viewer.o out/shim.o $(ls "$objs"/h264bsd-*.o | tr '\n' ' ') $objs/common.o $objs/heap.o $objs/libgcc.o $objs/sd.o --wrap=heap_init"
-    RAMSIZE=${BESIDE_RAMSIZE:-0x800000}
+    RAMSIZE=${BESIDE_RAMSIZE:-0xa00000}   # the decoder's pictures and the two YCbCr buffers
     viewer=/nonexistent
 fi
 ${CROSS}gcc $cflags -c -o out/start.o start.S

@@ -21,6 +21,11 @@
 
 static u16 surface[STRIDE * LINES] __attribute__((aligned(32)));
 static u32 front, plane_set;
+/* The viewer's own picture buffer (YCbCr, 832 x 496 with the picture at
+ * 16, 8: ../aaviewer's show_yuv) in the place of the surface, while it
+ * draws its pictures so: its physical address, the plane's mode for it
+ * and the word at +0x4c; 0 = the surface. */
+static volatile u32 yuv_at, yuv_mode, yuv_4c;
 static volatile u32 picture, picture_seen, gone;
 
 /* The priority register with our plane in front (lowest nibble), or,
@@ -45,27 +50,28 @@ static u32 priority(u32 v, int in)
  * do not say are as rnse-sdk's src/hw193.c sets them for its own. */
 static void plane_setup(void)
 {
-    u32 at = PHYS(surface);
+    u32 yuv = yuv_at, at = yuv ? yuv : PHYS(surface);
     /* ARGB 1555 with no transparent colour (bit 14).  With one, 0x8000,
      * which no pixel here is, a bench 193 showed the stock software's
      * screens through the picture (2026-11-29). */
-    REG32(PLANE(OURS) + 0x00) = MODE;
+    REG32(PLANE(OURS) + 0x00) = yuv ? yuv_mode : MODE;
     REG32(PLANE(OURS) + 0x04) = STRIDE;
     REG32(PLANE(OURS) + 0x08) = 0xff;
     REG32(PLANE(OURS) + 0x10) = 800;
-    REG32(PLANE(OURS) + 0x14) = LINES;
+    REG32(PLANE(OURS) + 0x14) = yuv ? LINES - 8 : LINES;
     REG32(PLANE(OURS) + 0x18) = 0;
     REG32(PLANE(OURS) + 0x1c) = 0;
     REG32(PLANE(OURS) + 0x20) = at;
     REG32(PLANE(OURS) + 0x24) = at;
     REG32(PLANE(OURS) + 0x28) = at;
-    REG32(PLANE(OURS) + 0x30) = 0;
-    REG32(PLANE(OURS) + 0x34) = 0;
+    REG32(PLANE(OURS) + 0x30) = yuv ? 16 : 0;
+    REG32(PLANE(OURS) + 0x34) = yuv ? 8 : 0;
     REG32(PLANE(OURS) + 0x38) = 0x3ff0;
     REG32(PLANE(OURS) + 0x3c) = 0x0fff;
     REG32(PLANE(OURS) + 0x40) = 0;
     REG32(PLANE(OURS) + 0x44) = 0;
     REG32(PLANE(OURS) + 0x48) = 0x8000;         /* the transparent colour: one never drawn */
+    REG32(PLANE(OURS) + 0x4c) = yuv ? yuv_4c : 0;
     REG32(PLANE(OURS) + 0x50) = 0x400;
     plane_set = 1;
 }
@@ -79,6 +85,27 @@ void beside_tick(void)
     v = REG32(DPPR);
     if ((v & 15) != (8 | (OURS - 1)))
         REG32(DPPR) = priority(v, 1);
+}
+
+/* From the viewer: its picture is in the buffer at `at` (physical),
+ * to be shown with that mode; or, `at` 0, the surface again.  The
+ * buffer changes with every picture (the viewer has two): then only
+ * the plane's three words for it are written. */
+void beside_yuv(u32 at, u32 mode, u32 word_4c)
+{
+    u32 was = yuv_at;
+    yuv_mode = mode;
+    yuv_4c = word_4c;
+    yuv_at = at;
+    if (plane_set && at && was && REG32(PLANE(OURS) + 0x00) == mode) {
+        REG32(PLANE(OURS) + 0x20) = at;
+        REG32(PLANE(OURS) + 0x24) = at;
+        REG32(PLANE(OURS) + 0x28) = at;
+    } else if (plane_set && at != was) {
+        plane_setup();
+    }
+    if (at)
+        beside_picture();
 }
 
 u16 *beside_surface(void)
@@ -99,8 +126,12 @@ void beside_picture(void)
  * a plane that is no longer as plane_setup left it is set up again. */
 void beside_task(void)
 {
-    if (front && (REG32(PLANE(OURS) + 0x00) != MODE || REG32(PLANE(OURS) + 0x20) != PHYS(surface) || REG32(PLANE(OURS) + 0x10) != 800))
-        plane_setup();
+    {
+        u32 yuv = yuv_at;
+        if (front && (REG32(PLANE(OURS) + 0x00) != (yuv ? yuv_mode : MODE) || REG32(PLANE(OURS) + 0x20) != (yuv ? yuv : PHYS(surface))
+                      || REG32(PLANE(OURS) + 0x10) != 800) && yuv == yuv_at)
+            plane_setup();
+    }
     /* A bridge that was read and has gone silent (its power, its
      * cable): the last picture would stand there for good.  The stock
      * screens come back, and the next picture brings Android Auto in

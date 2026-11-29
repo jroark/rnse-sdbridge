@@ -25,6 +25,7 @@ void beside_tick(void);
 int beside_front(void);
 void beside_show(int on);
 void beside_task(void);
+void beside_yuv(u32 at, u32 mode, u32 word_4c);
 
 /* box.c (a build with BOX): nothing without it. */
 #ifdef AA_BOX
