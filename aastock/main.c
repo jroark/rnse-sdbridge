@@ -96,7 +96,7 @@ static u32 *table(void)
  * printf (the format), 5 behind it, 6 a report of the keys (its first
  * four bytes; the first three), 7 one of the knobs, 8 the viewer's
  * task behind its wait, 9 where the pool stood, 10 where it stands
- * behind the claim. */
+ * behind the claim, 11 CCR, 12 MMUCR. */
 void say(const char *format, u32 a, u32 b)
 {
     if (build) {
@@ -376,6 +376,8 @@ static void task(void)
     box_event(1, stage2_answer);
     box_event(9, pool_was);
     box_event(10, pool_now);
+    box_event(11, REG32(0xff00001c));   /* the caches' control register, as the stock software has it */
+    box_event(12, REG32(0xff000010));   /* and the MMU's */
     hook_tick();
     for (;;) {
         os_call(OS_DELAY, 20, 0, 0);

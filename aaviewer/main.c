@@ -217,7 +217,15 @@ static void say(u8 test, u8 item, u32 value, u32 second)
     if (screen_width == 400)
         return;
 #ifdef AA_STOCK
-    /* Beside the stock software (../aastock) the CAN controller is its own. */
+    /* Beside the stock software (../aastock) the CAN controller is its
+     * own: nothing, or, in a build with aastock's black box, through
+     * that. */
+#ifdef AA_BOX
+    {
+        void box_record(const u8 *d);
+        box_record(d);
+    }
+#endif
     if (ON_193)
         return;
 #endif

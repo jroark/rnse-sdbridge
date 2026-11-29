@@ -208,3 +208,16 @@ void box_text(const char *line)
     }
     sr_set(sr);
 }
+
+/* From the viewer (../aaviewer's say): one of its own records, as it is. */
+void box_record(const u8 *d)
+{
+    u32 sr = sr_get(), i;
+    sr_set(sr | 0xf0);
+    if (q_in - q_out < QUEUE - 8) {
+        struct frame *f = &queue[q_in++ % QUEUE];
+        for (i = 0; i < 8; i++)
+            f->d[i] = d[i];
+    }
+    sr_set(sr);
+}

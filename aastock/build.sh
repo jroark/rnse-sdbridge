@@ -31,6 +31,12 @@ if [ -n "$DIAG" ]; then
     exit 0
 fi
 more=""
+if [ -n "$BOX" ]; then
+    # The black box (box.c): what happens, said on CAN.
+    cflags="$cflags -DAA_BOX"
+    ${CROSS}gcc $cflags -c -o out/box.o box.c
+    more="out/box.o"
+fi
 if [ -n "$BESIDE" ]; then
     # Android Auto beside the stock software: the viewer itself as a
     # task, on shim.c and the kit's files that touch no hardware, taken
@@ -53,15 +59,9 @@ if [ -n "$BESIDE" ]; then
     ${CROSS}objcopy --redefine-sym sdhi_start=kit_sdhi_start --redefine-sym sdhi_read=kit_sdhi_read \
         --redefine-sym sdhi_read_multi=kit_sdhi_read_multi --weaken "$here/out/kithw0.o" "$here/out/kithw.o"
     ${CROSS}objcopy --globalize-symbol=kit_sdhi_start --globalize-symbol=kit_sdhi_read --globalize-symbol=kit_sdhi_read_multi "$here/out/kithw.o"
-    more="out/kithw.o out/viewer.o out/shim.o $(ls "$objs"/h264bsd-*.o | tr '\n' ' ') $objs/common.o $objs/heap.o $objs/libgcc.o $objs/sd.o --wrap=heap_init"
+    more="$more out/kithw.o out/viewer.o out/shim.o $(ls "$objs"/h264bsd-*.o | tr '\n' ' ') $objs/common.o $objs/heap.o $objs/libgcc.o $objs/sd.o --wrap=heap_init"
     RAMSIZE=${BESIDE_RAMSIZE:-0x800000}
     viewer=/nonexistent
-fi
-if [ -n "$BOX" ]; then
-    # The black box (box.c): what happens, said on CAN.
-    cflags="$cflags -DAA_BOX"
-    ${CROSS}gcc $cflags -c -o out/box.o box.c
-    more="$more out/box.o"
 fi
 ${CROSS}gcc $cflags -c -o out/start.o start.S
 ${CROSS}gcc $cflags -c -o out/main.o main.c
