@@ -22,6 +22,19 @@ rom_call:                               ! (number, a, b)
         rts
          nop
 
+! A service of the stock OS: TRAPA #32 with the service's number in
+! r2, its arguments in r4-r6, as the stock module APFM calls them.
+        .global os_call
+        .align  2
+os_call:                                ! (number, a, b, c)
+        mov     r4, r2
+        mov     r5, r4
+        mov     r6, r5
+        mov     r7, r6
+        trapa   #32
+        rts
+         nop
+
 ! From the stock software's interrupt entry, in the place of its tick
 ! handler (rnse-sdk's examples/side193): that entry gets here by RTE
 ! with the interrupted program's registers in place, its stack, and PR

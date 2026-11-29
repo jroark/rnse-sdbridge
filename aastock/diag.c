@@ -51,7 +51,7 @@ typedef unsigned int u32;
 #define REG16(a) (*(volatile u16 *)(a))
 #define REG32(a) (*(volatile u32 *)(a))
 
-#define VERSION 3
+#define VERSION 4
 #define MARK 0x53494445u
 #define REQUEST 0x7f2
 #define ANSWER 0x7f3
@@ -84,7 +84,25 @@ u32 diag_mark;
 /* For a reader of this RAM (rnse-sdk's examples/dump193) when nothing
  * is heard: the pool's break found at stage 2, and at stage 3 the stock
  * software's table of handlers and the tick handler in it. */
-u32 pool_was, stage3_table, stage3_old;
+u32 pool_was, stage3_pool, stage3_calls, task_answer, task_rounds, hooked_by;
+struct seen {
+    u32 vbr, table, old;
+} seen[3];
+
+/* The stock OS (TRAPA #32), as aastock/main.c has it. */
+int os_call(int number, u32 a, u32 b, u32 c);
+#define OS_DELAY 10
+#define OS_TASK 30
+#define TASK_ID 0x5d
+struct os_task {
+    u16 id;
+    u32 entry;
+    u16 priority;
+    u32 stack, stack_size, zero;
+    u16 x63, x2;
+};
+static struct os_task task_is;
+static u8 task_stack[0x1000];
 
 /* For start.S: the stack pointer of what the tick interrupted, the
  * resident's own stack, and the stock software's handler. */
@@ -93,6 +111,7 @@ u32 side_stock_tick;
 u32 side_stack[2048];
 
 static u32 *slot;
+static void task(void);
 static void mailboxes(void);
 static u32 canary = MARK;
 static u32 ticks, requests, lost, given_up, longest, arg, off;
@@ -472,30 +491,69 @@ int diag_stage2(void)
         *to++ = 0;
     pool_was = at;
     diag_mark = RUNS;
+    task_is.id = TASK_ID;
+    task_is.entry = (u32)task;
+    task_is.priority = 16;
+    task_is.stack = (u32)task_stack;
+    task_is.stack_size = sizeof task_stack;
+    task_is.x63 = 63;
+    task_is.x2 = 2;
+    task_answer = 0x1000 + (u32)os_call(OS_TASK, (u32)&task_is, 0, 0);
     return 0;
 }
 
-/* Stage 3: in front of the stock software's tick handler, with
- * interrupts held off for the two instructions that takes.  Nothing is
- * hooked if the table or the handler in it are not where and what the
- * stock software's are known to be. */
-int diag_stage3(void)
+/* In front of the stock software's tick handler, with interrupts held
+ * off for the two instructions that takes.  Nothing is hooked if the
+ * table or the handler in it are not where and what the stock
+ * software's are known to be.  `who`: 1 stage 3, 2 the task. */
+static void hook(u32 who)
 {
     u32 *t, sr, old;
-    if (!known_build() || rom_call(4, 0, 0) < PHYS(_ram_end) || diag_mark != RUNS)
-        return 0;
+    if (slot)
+        return;
     t = table();
     old = t && ((u32)t >> 24) == 0x8e ? t[0x400 / 0x20] : 0;
-    stage3_table = (u32)t;
-    stage3_old = old;
+    seen[who].vbr = vbr_get();
+    seen[who].table = (u32)t;
+    seen[who].old = old;
     if ((old >> 24) != 0x80)
-        return 0;
+        return;
     sr = sr_get();
     sr_set(sr | 0xf0);
     slot = &t[0x400 / 0x20];
     side_stock_tick = old;
     *slot = (u32)side_entry;
     sr_set(sr);
+    hooked_by = who;
+}
+
+/* A task among the stock software's (as aastock's): what stage 3 could
+ * not do on a bench 193 (2026-11-28: the RAM claimed, the tick not
+ * hooked, why not recorded) it does once the stock software runs, and
+ * it counts its rounds for a reader of this RAM. */
+static void task(void)
+{
+    os_call(OS_DELAY, 3000, 0, 0);
+    for (;;) {
+        task_rounds++;
+        if (diag_mark == RUNS && !off)
+            hook(2);
+        os_call(OS_DELAY, 1000, 0, 0);
+    }
+}
+
+/* Stage 3. */
+int diag_stage3(void)
+{
+    if (!known_build() || diag_mark != RUNS)
+        return 0;
+    stage3_pool = rom_call(4, 0, 0);
+    stage3_calls++;
+    if (stage3_pool < PHYS(_ram_end))
+        return 0;
+#ifndef NO_STAGE3_HOOK         /* for a test of the task's way alone */
+    hook(1);
+#endif
     return 0;
 }
 
