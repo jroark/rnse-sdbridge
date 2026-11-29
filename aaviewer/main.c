@@ -197,6 +197,8 @@ static void line(const char *text)
  *           committed; 1 value the kit's commit, second 0x8000 likewise;
  *           2 value the bridge's commit, from its state sector (0: an
  *           older bridge), second 0x8000 likewise
+ *   0xde 0  every 2 s, the faceplate: value its serial port's overruns
+ *           so far (each cleared by the kit), second 1 while it is online
  *   0xda 0  once, before the viewer restarts into the stock software
  *           because the key is out (key_off_check): value the seconds
  *           it waited, second car_ignition's last */
@@ -2282,6 +2284,9 @@ static void report(void)
     say(0xd6, 4, sound_stalls, (u32)sound_stalled);
     say(0xd7, 0, wheel_changes, can_lost());
     say(0xd7, 1, (u32)car_ignition(), (u32)car_wheel());
+    /* The faceplate's line: overruns cleared (the kit's panel_getc),
+     * and whether the controller is up. */
+    say(0xde, 0, panel_overruns, (u32)panel_online());
     report_log(dt, last_frames, last_bytes);
     last_frames = frames;
     last_bytes = bytes_in;
