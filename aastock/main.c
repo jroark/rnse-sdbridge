@@ -134,10 +134,17 @@ static const struct build *find_build(void)
  * pool at stage 2 stands at 0x0caf0fe8, a task described there runs,
  * and the third stage is not called at all.  So there is no stage 1 or
  * 3 here, and the tick is hooked by the task (hook_tick). */
+/* (This, and what it calls, is in flash: link.ld.  The rest of the
+ * program is in the RAM only when the loops here are through, so they
+ * must be loops and not calls of memcpy and memset; and the code among
+ * what is copied is written back from the data cache, line by line,
+ * before any of it is run: the processor reads its instructions past
+ * that cache.) */
+__attribute__((optimize("no-tree-loop-distribute-patterns")))
 static int claim(void)
 {
     const struct build *b = find_build();
-    u32 at, *from = _data_load, *to = _data_start;
+    u32 at, *from = _data_load, *to = _data_start, line;
     if (!b)
         return 0;
     at = rom_call(4, 0, 0);
@@ -148,6 +155,8 @@ static int claim(void)
         *to++ = *from++;
     while (to < _bss_end)
         *to++ = 0;
+    for (line = (u32)_data_start & ~31u; line < (u32)_data_end; line += 32)
+        __asm__ volatile("ocbwb @%0" : : "r"(line));
     build = b;
     pool_was = at;
     pool_now = rom_call(4, 0, 0);       /* for the black box: whether the boot ROM took it */

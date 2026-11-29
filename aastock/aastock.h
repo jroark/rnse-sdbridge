@@ -31,7 +31,9 @@ void beside_task(void);
 void box_tick(u32 *sp);
 void box_event(u8 code, u32 value);
 void box_hook(u32 *table);
+void box_text(const char *line);
 #else
+#define box_text(line) ((void)0)
 #define box_tick(sp) ((void)(sp))
 #define box_event(code, value) ((void)0)
 #define box_hook(table) ((void)0)

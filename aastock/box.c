@@ -15,6 +15,9 @@
  *   b6 n  SPC[4] PR[2]     every 20 ms from the tick: where the tick
  *                          interrupted the stock software (n counts),
  *                          and the low half of that program's PR
+ *   b5 n  six characters   a line of the viewer's console (box_text): n
+ *                          = the line's number in its high three bits
+ *                          and the piece's in the low five
  *   b7 c  value[4] ms[2]   an event (box_event): c as main.c has them
  *   b8 n  SPC[4] EXPEVT[2] an exception of the processor, the n-th:
  *   b9 n  TEA[4] SSR[2]      the address it was about, SSR's high half
@@ -182,5 +185,26 @@ void box_hook(u32 *table)
         table[n] = (u32)box_exc_entry;
     }
     slots = table;
+    sr_set(sr);
+}
+
+/* From the viewer's console (shim.c): a line, six characters a frame,
+ * as far as the queue has room. */
+void box_text(const char *line)
+{
+    static u32 lines;
+    u32 sr = sr_get(), piece, i;
+    sr_set(sr | 0xf0);
+    lines++;
+    for (piece = 0; piece < 32 && *line; piece++) {
+        struct frame *f;
+        if (q_in - q_out >= QUEUE - 8)
+            break;
+        f = &queue[q_in++ % QUEUE];
+        f->d[0] = 0xb5;
+        f->d[1] = (u8)(lines << 5 | piece);
+        for (i = 0; i < 6; i++)
+            f->d[2 + i] = *line ? (u8)*line++ : 0;
+    }
     sr_set(sr);
 }

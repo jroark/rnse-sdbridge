@@ -42,6 +42,7 @@ void console_putc(char c)
     }
     line[n] = 0;
     n = 0;
+    box_text(line);
     say("%s\n", (u32)line, 0);
 }
 
@@ -161,7 +162,21 @@ int sdhi_start(int which)
 /* When the bridge last gave sectors (0: never, or not since it was
  * given up for lost): main.c puts the stock screens back in front of a
  * bridge that has gone silent. */
-static volatile u32 answered_at;
+static volatile u32 answered_at, failing_since;
+
+/* Silent is a bridge that is asked and does not answer; not one the
+ * viewer has not asked for a while, with pictures to decode (on a bench
+ * 193 it decoded for nine seconds on end, 2026-11-29, and was taken for
+ * lost). */
+static void answered(int r)
+{
+    if (!r) {
+        answered_at = aa_millis() | 1;
+        failing_since = 0;
+    } else if (!failing_since) {
+        failing_since = aa_millis() | 1;
+    }
+}
 
 int sdhi_read(u32 sector, void *buf)
 {
@@ -170,8 +185,7 @@ int sdhi_read(u32 sector, void *buf)
         return -1;
     r = kit_sdhi_read(sector, buf);
     host_give();
-    if (!r)
-        answered_at = aa_millis() | 1;
+    answered(r);
     return r;
 }
 
@@ -182,16 +196,15 @@ int sdhi_read_multi(u32 sector, u32 count, void *buf)
         return -1;
     r = kit_sdhi_read_multi(sector, count, buf);
     host_give();
-    if (!r)
-        answered_at = aa_millis() | 1;
+    answered(r);
     return r;
 }
 
 int aa_bridge_lost(u32 ms)
 {
-    if (!answered_at || aa_millis() - answered_at < ms)
+    if (!answered_at || !failing_since || aa_millis() - failing_since < ms)
         return 0;
-    answered_at = 0;
+    answered_at = failing_since = 0;
     return 1;
 }
 
