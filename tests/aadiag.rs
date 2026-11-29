@@ -18,7 +18,7 @@ use rnse::sh4::cpu::Stop;
 
 fn disc() -> Option<Vec<u8>> {
     let image = std::fs::read(std::env::var_os("RNSE_DISC")?).ok()?;
-    fw::load_variants(&image).ok()?.iter().any(|v| v.name == "V575" && v.module("OSM").is_some_and(|m| m.version == "V57510AA")).then_some(image)
+    fw::load_variants(&image).ok()?.iter().any(|v| v.name == "V575" && v.module("OSM").is_some_and(|m| m.version == "V57510AA" || m.version == "V5751050")).then_some(image)
 }
 
 fn build() -> Option<Vec<u8>> {
@@ -66,7 +66,8 @@ fn machine(image: &[u8], flash: Option<Vec<u8>>, disc: Option<Vec<u8>>) -> Machi
     }
     m.set_ignition(true);
     m.start_os(v).unwrap();
-    m.hook_printf(Machine::known_printf(&v.module("OSM").unwrap().version).unwrap());
+    let osm = v.module("OSM").unwrap();
+    m.hook_printf(Machine::known_printf(&osm.version).or_else(|| Machine::find_printf(osm)).unwrap());
     m
 }
 
@@ -132,7 +133,8 @@ fn diag_answers_beside_the_stock_software() {
     // Three long words of the OS module's header: " V57510AA\r\n".
     let (a, _) = ask(&mut m, 3, 0x01, address(0x8040_0204, 4, 3), 3);
     let words: Vec<u8> = a.iter().flat_map(|a| a[2..6].to_vec()).collect();
-    assert_eq!(&words[..], b"\r\nV57510AA\r\n", "READ: {:02x?}", a);
+    let os = fw::load_variants(&image).unwrap().iter().find(|v| v.name == "V575").unwrap().module("OSM").unwrap().version.clone();
+    assert_eq!(&words[..], format!("\r\n{}\r\n", os).as_bytes(), "READ: {:02x?}", a);
     // The module's first 256 bytes as a block: 52 frames and the CRC.
     let variants = fw::load_variants(&image).unwrap();
     let os = variants.iter().find(|v| v.name == "V575").unwrap().module("OSM").unwrap();
@@ -208,9 +210,10 @@ fn diag_is_installed_and_taken_out_by_the_stock_update() {
     let Some(image) = disc() else { return };
     let Some(program) = build() else { return };
     let mut there = fw::staged_disc(&image, "V575", &program).unwrap();
-    assert_eq!(fw::set_disc_index(&mut there, "V575", "0330").unwrap(), "0320");
+    let was = fw::IndexInfo::from_disc(&image, "V575").unwrap().sofidx.clone();
+    assert_eq!(fw::set_disc_index(&mut there, "V575", "0330").unwrap(), was);
     let mut back = image.clone();
-    assert_eq!(fw::set_disc_index(&mut back, "V575", "0340").unwrap(), "0320");
+    assert_eq!(fw::set_disc_index(&mut back, "V575", "0340").unwrap(), was);
 
     // An update: the unit as it is, the disc in the drive, until the
     // loader has finished and lets the watchdog start the unit again.
@@ -307,7 +310,9 @@ fn the_installed_disc_left_in_the_drive() {
     let variants = fw::load_variants(&there).unwrap();
     let v = variants.iter().find(|v| v.name == "V575").unwrap();
     let ldm = v.module("LDM").unwrap().clone();
-    let app = Machine::known_app_printf(&v.module("APM").unwrap().version);
+    let apm = v.module("APM").unwrap();
+    let app = Machine::known_app_printf(&apm.version).or_else(|| Machine::find_printf(apm));
+    let is_10aa = apm.version == "V57510AA";
     let run = |name: &str, from: &[u8], flash: Option<Vec<u8>>, disc: &[u8], seconds: u32| -> (Machine, bool) {
         let mut m = machine(from, flash, Some(disc.to_vec()));
         m.hook_printf_also(Machine::known_printf(&ldm.version).unwrap());
@@ -316,7 +321,9 @@ fn the_installed_disc_left_in_the_drive() {
         }
         // The printf of the part of the application that sees to the
         // radio processor's software (V57510AA).
-        m.hook_printf_also(0x829f_6542);
+        if is_10aa {
+            m.hook_printf_also(0x829f_6542);
+        }
         let ms = m.cycles_per_ms();
         let mut stop = Stop::Budget;
         for _ in 0..seconds {

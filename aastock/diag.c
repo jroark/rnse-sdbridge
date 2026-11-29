@@ -427,6 +427,7 @@ int side_live(void)
  * yet.  What this program has to say it says on CAN, later.) */
 static const char builds[][8] = {
     { 'V', '5', '7', '5', '1', '0', 'A', 'A' },
+    { 'V', '5', '7', '5', '1', '0', '5', '0' },
 };
 
 static int known_build(void)

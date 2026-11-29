@@ -228,3 +228,23 @@ fn what_stock_writes_to_flash_after_an_update() {
     let text = console(&m);
     println!("{}", &text[text.len().saturating_sub(1500)..]);
 }
+
+/// The discs of a run on a unit, in the order they go in
+/// (`RNSE_AALOOP_CHAIN`, paths with `:` between them): the first is
+/// what the unit has, each next one is taken by the stock software's
+/// own update from the flash the one before left, is in flash as the
+/// disc has it, and is not taken again when left in the drive.
+#[test]
+fn the_discs_of_a_run_in_their_order() {
+    let Ok(chain) = std::env::var("RNSE_AALOOP_CHAIN") else { return };
+    let discs: Vec<Vec<u8>> = chain.split(':').map(|p| std::fs::read(p).unwrap_or_else(|e| panic!("{}: {}", p, e))).collect();
+    let mut flash: Option<Vec<u8>> = None;
+    for pair in discs.windows(2) {
+        let index = fw::IndexInfo::from_disc(&pair[1], "V575").unwrap().sofidx.clone();
+        let new = update(&pair[0], flash.take(), &pair[1]);
+        installed(&new, &pair[1]);
+        left_in(&pair[1], new.clone(), &index);
+        println!("index {}: installed, and left alone with its disc in", index);
+        flash = Some(new);
+    }
+}
