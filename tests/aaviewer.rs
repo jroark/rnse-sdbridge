@@ -1017,3 +1017,51 @@ fn viewer_starts_a_newer_viewer_from_the_card_on_the_193() {
     let said = String::from_utf8_lossy(&after[place(0)..place(0) + 2048]).into_owned();
     assert!(said.contains("screen: THIS VIEWER IS THE CARD'S"), "{}", said);
 }
+
+/// The 193's picture in the display unit's YC plane (-DAA_YUV): drawn
+/// through the store queues (-DAA_YUV_SQ) it is the same, byte for byte,
+/// as drawn a word at a time: each shown buffer's CRC-32 (the viewer says
+/// it in -DAA_CRC builds) after the stream's last picture.
+#[test]
+fn viewer_yuv_through_the_store_queues_is_the_same_on_the_193() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let sdk = std::env::var_os("RNSE_SDK").map(std::path::PathBuf::from).unwrap_or_else(|| root.join("../rnse-sdk"));
+    let build = |flags: &str| -> Option<Vec<u8>> {
+        let _one = BUILDING_193.lock().unwrap_or_else(|e| e.into_inner());
+        let out = std::process::Command::new("sh").arg(sdk.join("build.sh")).arg("193").arg(root.join("aaviewer"))
+            .env("EXTRA_CFLAGS", flags).output().ok()?;
+        if !out.status.success() {
+            let text = String::from_utf8_lossy(&out.stderr);
+            assert!(text.contains("gcc: not found") || text.contains("gcc: command not found"), "build: {}", text);
+            return None;
+        }
+        Some(std::fs::read(sdk.join("out/aaviewer-193.bin")).unwrap())
+    };
+    let run = |program: &[u8]| -> Vec<String> {
+        let card = card(&root.join("tests/data/margin.264")).unwrap();
+        let mut m = start_193(program, card);
+        let ms = m.cycles_per_ms();
+        let decoded = |m: &Machine| console(m).lines().filter(|l| l.starts_with("aaviewer: frame ")).count();
+        for _ in 0..600 {
+            if decoded(&m) >= 12 {
+                break;
+            }
+            assert_eq!(m.run(100 * ms), Stop::Budget, "{:?}: {}", m.cpu.fault, console(&m));
+        }
+        // (The last picture shown too.)
+        assert_eq!(m.run(1000 * ms), Stop::Budget, "{:?}: {}", m.cpu.fault, console(&m));
+        assert!(decoded(&m) >= 12, "{}", console(&m));
+        console(&m).lines().filter_map(|l| l.strip_prefix("aaviewer: yuv crc ")).map(|c| c.trim().to_string()).collect()
+    };
+    let Some(words) = build("-DAA_CRC -DAA_YUV=1") else { return };
+    let Some(queues) = build("-DAA_CRC -DAA_YUV=1 -DAA_YUV_SQ") else { return };
+    if card(&root.join("tests/data/margin.264")).is_none() {
+        return;
+    }
+    // (How many of the pictures are drawn depends on the time each build
+    // takes; the last is the stream's last in both.)
+    let (a, b) = (run(&words), run(&queues));
+    assert!(!a.is_empty() && !b.is_empty(), "{:?} {:?}", a, b);
+    assert_eq!(a.last(), b.last(), "{:?} {:?}", a, b);
+    assert_ne!(a.last().unwrap(), "0");
+}

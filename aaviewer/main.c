@@ -192,7 +192,8 @@ static void line(const char *text)
  *           the wheel's key now
  *   0xdc n  which builds these are (once, at the start): 0 value this
  *           viewer's commit (its first 7 hex digits), second its build
- *           flags (AA_FLAGS_BITS) and 0x8000 when built from changes not
+ *           flags (AA_FLAGS_BITS: 1 log, 2 light, 4 camera, 8 key-out,
+ *           0x10 YUV, 0x20 its probe, 0x40 store queues) and 0x8000 when built from changes not
  *           committed; 1 value the kit's commit, second 0x8000 likewise;
  *           2 value the bridge's commit, from its state sector (0: an
  *           older bridge), second 0x8000 likewise
@@ -223,7 +224,24 @@ static void line(const char *text)
 #ifndef AA_FLAGS_TEXT
 #define AA_FLAGS_TEXT ""
 #endif
-#define AA_FLAGS_BITS ((AA_LOG_BIT) | (AA_LIGHT_BIT) | (AA_CAMERA_BIT) | (AA_KEYOFF_S ? 8 : 0))
+#define AA_FLAGS_BITS ((AA_LOG_BIT) | (AA_LIGHT_BIT) | (AA_CAMERA_BIT) | (AA_KEYOFF_S ? 8 : 0) | (AA_YUV_BITS))
+/* 0x10 -DAA_YUV, 0x20 -DAA_YUV_PROBE, 0x40 -DAA_YUV_SQ. */
+#ifdef AA_YUV
+#define AA_YUV_B1 0x10
+#else
+#define AA_YUV_B1 0
+#endif
+#ifdef AA_YUV_PROBE
+#define AA_YUV_B2 0x20
+#else
+#define AA_YUV_B2 0
+#endif
+#ifdef AA_YUV_SQ
+#define AA_YUV_B3 0x40
+#else
+#define AA_YUV_B3 0
+#endif
+#define AA_YUV_BITS (AA_YUV_B1 | AA_YUV_B2 | AA_YUV_B3)
 #ifdef AA_LOG
 #define AA_LOG_BIT 1
 #else
@@ -534,6 +552,9 @@ static void show_193(const u8 *pic, u32 w, u32 h)
 #else
 #define YUV_TC3R 0
 #endif
+#ifdef AA_CRC
+static u32 crc32(u32 crc, const u8 *p, u32 n);
+#endif
 static u32 yuv_buf[2];        /* physical addresses, 32-byte aligned */
 static int yuv_back, yuv_on;
 static u32 yuv_was_dppr;
@@ -591,6 +612,55 @@ static void yuv_plane(int on, int b)
     REG32(YUV_DU) &= ~0x00010000u;
 }
 
+#ifdef AA_YUV_SQ
+/* The same through the SH-4's store queues: 8 words (16 pixels) at a
+ * time into a queue, sent to memory as one 32-byte burst by `pref`,
+ * the two queues taken by turns (bit 5 of the address).  Each line of
+ * the buffer starts on 32 bytes ((TOP + y) * 1664 + 32) and is 50
+ * bursts long.  QACR0/1 give the target's address bits 28-26; the MMU is
+ * off (main checks MMUCR.AT). */
+#define SQ_QACR0 0xff000038
+#define SQ_QACR1 0xff00003c
+
+static void show_yuv(const u8 *pic, u32 w, u32 h)
+{
+    const u8 *cb = pic + w * h, *cr = cb + w * h / 4;
+    u32 x, y, lines = h < 480 ? h : 480, cols = w < 800 ? w : 800, phys = yuv_buf[yuv_back];
+    REG32(SQ_QACR0) = ((phys >> 26) & 7) << 2;
+    REG32(SQ_QACR1) = ((phys >> 26) & 7) << 2;
+    for (y = 0; y < lines; y++) {
+        const u8 *py = pic + y * w, *pb = cb + (y / 2) * (w / 2), *pr = cr + (y / 2) * (w / 2);
+        u32 a = phys + ((YUV_TOP + y) * YUV_STRIDE + YUV_LEFT) * 2;
+        volatile u32 *sq = (volatile u32 *)(0xe0000000 | (a & 0x03ffffe0));
+        if (!(y % 24))
+            show_idle();
+        for (x = 0; x + 16 <= cols; x += 16) {
+            u32 i;
+            for (i = 0; i < 8; i++) {
+                sq[i] = (u32)pb[i] << 24 | (u32)py[2 * i] << 16 | (u32)pr[i] << 8 | py[2 * i + 1];
+            }
+            __asm__ volatile("pref @%0" : : "r"(sq) : "memory");
+            sq += 8;
+            py += 16;
+            pb += 8;
+            pr += 8;
+        }
+    }
+#ifdef AA_CRC
+    /* (The tests: what is in the buffer, the picture's 800 x 480.) */
+    {
+        u32 c = 0, yy;
+        for (yy = 0; yy < lines; yy++)
+            c = crc32(c, (const u8 *)((yuv_buf[yuv_back] | 0xa0000000) + ((YUV_TOP + yy) * YUV_STRIDE + YUV_LEFT) * 2), cols * 2);
+        console_puts("aaviewer: yuv crc ");
+        console_hex(c);
+        console_puts("\n");
+    }
+#endif
+    yuv_plane(1, yuv_back);
+    yuv_back ^= 1;
+}
+#else
 static void show_yuv(const u8 *pic, u32 w, u32 h)
 {
     const u8 *cb = pic + w * h, *cr = cb + w * h / 4;
@@ -606,9 +676,21 @@ static void show_yuv(const u8 *pic, u32 w, u32 h)
             py += 2;
         }
     }
+#ifdef AA_CRC
+    /* (The tests: what is in the buffer, the picture's 800 x 480.) */
+    {
+        u32 c = 0, yy;
+        for (yy = 0; yy < lines; yy++)
+            c = crc32(c, (const u8 *)((yuv_buf[yuv_back] | 0xa0000000) + ((YUV_TOP + yy) * YUV_STRIDE + YUV_LEFT) * 2), cols * 2);
+        console_puts("aaviewer: yuv crc ");
+        console_hex(c);
+        console_puts("\n");
+    }
+#endif
     yuv_plane(1, yuv_back);
     yuv_back ^= 1;
 }
+#endif
 #endif
 
 /* Every other pixel of every other line, as examples/h264bench shows. */
