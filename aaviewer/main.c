@@ -193,7 +193,8 @@ static void line(const char *text)
  *   0xdc n  which builds these are (once, at the start): 0 value this
  *           viewer's commit (its first 7 hex digits), second its build
  *           flags (AA_FLAGS_BITS: 1 log, 2 light, 4 camera, 8 key-out,
- *           0x10 YUV, 0x20 its probe, 0x40 store queues) and 0x8000 when built from changes not
+ *           0x10 YUV, 0x20 its probe, 0x40 store queues, 0x80 the bench)
+ *           and 0x8000 when built from changes not
  *           committed; 1 value the kit's commit, second 0x8000 likewise;
  *           2 value the bridge's commit, from its state sector (0: an
  *           older bridge), second 0x8000 likewise
@@ -227,7 +228,7 @@ static void line(const char *text)
 #define AA_FLAGS_TEXT ""
 #endif
 #define AA_FLAGS_BITS ((AA_LOG_BIT) | (AA_LIGHT_BIT) | (AA_CAMERA_BIT) | (AA_KEYOFF_S ? 8 : 0) | (AA_YUV_BITS))
-/* 0x10 -DAA_YUV, 0x20 -DAA_YUV_PROBE, 0x40 -DAA_YUV_SQ. */
+/* 0x10 -DAA_YUV, 0x20 -DAA_YUV_PROBE, 0x40 -DAA_YUV_SQ, 0x80 -DAA_BENCH. */
 #ifdef AA_YUV
 #define AA_YUV_B1 0x10
 #else
@@ -243,7 +244,12 @@ static void line(const char *text)
 #else
 #define AA_YUV_B3 0
 #endif
-#define AA_YUV_BITS (AA_YUV_B1 | AA_YUV_B2 | AA_YUV_B3)
+#ifdef AA_BENCH
+#define AA_YUV_B4 0x80
+#else
+#define AA_YUV_B4 0
+#endif
+#define AA_YUV_BITS (AA_YUV_B1 | AA_YUV_B2 | AA_YUV_B3 | AA_YUV_B4)
 #ifdef AA_LOG
 #define AA_LOG_BIT 1
 #else
@@ -555,7 +561,7 @@ static void show_193(const u8 *pic, u32 w, u32 h)
 #define YUV_TC3R 0
 #endif
 #ifdef AA_CRC
-static u32 crc32(u32 crc, const u8 *p, u32 n);
+static u32 crc32(u32 crc, const u8 *p, u32 n) __attribute__((noinline));
 #endif
 static u32 yuv_buf[2];        /* physical addresses, 32-byte aligned */
 static int yuv_back, yuv_on;
@@ -648,7 +654,7 @@ static void show_yuv(const u8 *pic, u32 w, u32 h)
             pr += 8;
         }
     }
-#ifdef AA_CRC
+#ifdef AA_YUV_CRC
     /* (The tests: what is in the buffer, the picture's 800 x 480.) */
     {
         u32 c = 0, yy;
@@ -678,7 +684,7 @@ static void show_yuv(const u8 *pic, u32 w, u32 h)
             py += 2;
         }
     }
-#ifdef AA_CRC
+#ifdef AA_YUV_CRC
     /* (The tests: what is in the buffer, the picture's 800 x 480.) */
     {
         u32 c = 0, yy;
@@ -2106,6 +2112,71 @@ static void decode(u8 *p, u32 len, int draw)
     decode_us += micros() - t0;
 }
 
+#ifdef AA_BENCH
+/* -DAA_BENCH (the 193): BENCH.264 from the card in the unit's slot 1 (a
+ * stream of tools/aa-streams.sh, 4 MiB at most) decoded and drawn whole
+ * at the start, before the bridge is looked for: the same pictures for
+ * every build, to compare them on the unit.  On the screen, and on CAN
+ * (0xdf 0: value the pictures, second the milliseconds in all; 0xdf 1:
+ * value the decoding, second the drawing, each a picture in tenths of a
+ * millisecond), held 8 s; then the decoder is started anew. */
+#define BENCH_FILE "BENCH   264"
+#define BENCH_MAX (4u << 20)
+
+static void bench(void)
+{
+    u32 size = 0, f, t;
+    char text[96], *q;
+    u8 *buf;
+    sd_reader = 0;
+    if (sd_init(1)) {
+        line("BENCH: NO CARD IN SLOT 1");
+        return;
+    }
+    buf = malloc(BENCH_MAX);
+    if (!buf || sd_load(BENCH_FILE, buf, BENCH_MAX, &size) || !size) {
+        line("BENCH: NO BENCH.264 ON THE CARD IN SLOT 1");
+        free(buf);
+        return;
+    }
+    line("BENCH: DECODING BENCH.264");
+    frames = 0;
+    decode_us = show_us = 0;
+    t = millis();
+    decode(buf, size, 1);
+    t = millis() - t;
+    f = frames ? frames : 1;
+    q = put_str(text, "BENCH: ");
+    q = put_dec(q, frames);
+    q = put_str(q, " PICTURES IN ");
+    q = put_dec(q, t);
+    q = put_str(q, " MS: DECODE ");
+    q = put_dec(q, decode_us / f / 1000);
+    *q++ = '.';
+    q = put_dec(q, decode_us / f / 100 % 10);
+    q = put_str(q, " MS, DRAW ");
+    q = put_dec(q, show_us / f / 1000);
+    *q++ = '.';
+    q = put_dec(q, show_us / f / 100 % 10);
+    q = put_str(q, " MS A PICTURE");
+    *q = 0;
+    /* (Over the picture: the text plane is behind the YUV one.) */
+#ifdef AA_YUV
+    yuv_plane(0, 0);
+#endif
+    showing = 0;
+    line(text);
+    say(0xdf, 0, frames, t);
+    say(0xdf, 1, decode_us / f / 100, show_us / f / 100);
+    pause(8000);
+    free(buf);
+    h264bsdShutdown(dec);
+    h264bsdInit(dec, 1);
+    frames = 0;
+    decode_us = show_us = 0;
+}
+#endif
+
 /* The first message read whole decoded (only one: reading again in
  * between keeps the sound coming, which a run of pictures decoded one
  * after the other, 100 ms each, would let run dry). */
@@ -2599,6 +2670,10 @@ int main(void)
     if (!ON_193)
         cache_setup(CCR_EMODE | CCR_ICE | CCR_OCE | CCR_CB);
 
+#ifdef AA_BENCH
+    if (ON_193)
+        bench();
+#endif
     for (;;) {
         while (open_bridge()) {
             line("LOOKING AGAIN IN 3 S");

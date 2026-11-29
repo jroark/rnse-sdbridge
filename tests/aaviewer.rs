@@ -1021,7 +1021,7 @@ fn viewer_starts_a_newer_viewer_from_the_card_on_the_193() {
 /// The 193's picture in the display unit's YC plane (-DAA_YUV): drawn
 /// through the store queues (-DAA_YUV_SQ) it is the same, byte for byte,
 /// as drawn a word at a time: each shown buffer's CRC-32 (the viewer says
-/// it in -DAA_CRC builds) after the stream's last picture.
+/// it in -DAA_YUV_CRC builds) after the stream's last picture.
 #[test]
 fn viewer_yuv_through_the_store_queues_is_the_same_on_the_193() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -1053,8 +1053,8 @@ fn viewer_yuv_through_the_store_queues_is_the_same_on_the_193() {
         assert!(decoded(&m) >= 12, "{}", console(&m));
         console(&m).lines().filter_map(|l| l.strip_prefix("aaviewer: yuv crc ")).map(|c| c.trim().to_string()).collect()
     };
-    let Some(words) = build("-DAA_CRC -DAA_YUV=1") else { return };
-    let Some(queues) = build("-DAA_CRC -DAA_YUV=1 -DAA_YUV_SQ") else { return };
+    let Some(words) = build("-DAA_CRC -DAA_YUV_CRC -DAA_YUV=1") else { return };
+    let Some(queues) = build("-DAA_CRC -DAA_YUV_CRC -DAA_YUV=1 -DAA_YUV_SQ") else { return };
     if card(&root.join("tests/data/margin.264")).is_none() {
         return;
     }
@@ -1064,4 +1064,48 @@ fn viewer_yuv_through_the_store_queues_is_the_same_on_the_193() {
     assert!(!a.is_empty() && !b.is_empty(), "{:?} {:?}", a, b);
     assert_eq!(a.last(), b.last(), "{:?} {:?}", a, b);
     assert_ne!(a.last().unwrap(), "0");
+}
+
+/// The bench (-DAA_BENCH) on the 193: BENCH.264 from a card in the
+/// unit's slot 1 decoded whole at the start, every picture right (the
+/// same CRC-32s as ffmpeg's), the result said, and the viewer then goes
+/// on to the bridge as without it.
+#[test]
+fn viewer_bench_on_the_193() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let sdk = std::env::var_os("RNSE_SDK").map(std::path::PathBuf::from).unwrap_or_else(|| root.join("../rnse-sdk"));
+    let program = {
+        let _one = BUILDING_193.lock().unwrap_or_else(|e| e.into_inner());
+        let Ok(out) = std::process::Command::new("sh").arg(sdk.join("build.sh")).arg("193").arg(root.join("aaviewer"))
+            .env("EXTRA_CFLAGS", "-DAA_CRC -DAA_BENCH").output() else { return };
+        if !out.status.success() {
+            let text = String::from_utf8_lossy(&out.stderr);
+            assert!(text.contains("gcc: not found") || text.contains("gcc: command not found"), "build: {}", text);
+            return;
+        }
+        std::fs::read(sdk.join("out/aaviewer-193.bin")).unwrap()
+    };
+    let stream = std::fs::read(root.join("tests/data/margin.264")).unwrap();
+    let want: Vec<String> = std::fs::read_to_string(root.join("tests/data/margin.crc")).unwrap()
+        .lines().map(|l| l.trim().to_ascii_lowercase()).filter(|l| !l.is_empty()).collect();
+    let Some(bridge) = card(&root.join("tests/data/margin.264")) else { return };
+    let bench = rnse::fat::card("BENCH", &[rnse::fat::Entry::file("BENCH.264", stream)], None).unwrap();
+    let mut m = start_193(&program, bridge);
+    assert!(m.insert_card(1, rnse::dev::sdhi::Card::from_bytes(bench).unwrap()));
+    let ms = m.cycles_per_ms();
+    for _ in 0..600 {
+        if console(&m).contains("BRIDGE IN SLOT 2") {
+            break;
+        }
+        assert_eq!(m.run(100 * ms), Stop::Budget, "{:?}: {}", m.cpu.fault, console(&m));
+    }
+    let text = console(&m);
+    assert!(text.contains(&format!("BENCH: {} PICTURES IN ", want.len())), "{}", text);
+    assert!(text.contains("BRIDGE IN SLOT 2"), "{}", text);
+    let got: Vec<String> = text.lines().filter_map(|l| l.strip_prefix("aaviewer: frame "))
+        .filter_map(|l| l.split(" crc ").nth(1)).map(|c| c.trim().to_ascii_lowercase()).take(want.len()).collect();
+    assert_eq!(got.len(), want.len(), "{}", text);
+    for (i, (g, w)) in got.iter().zip(want.iter()).enumerate() {
+        assert_eq!(g.trim_start_matches('0'), w.trim_start_matches('0'), "frame {}: {}", i, text);
+    }
 }
