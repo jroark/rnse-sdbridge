@@ -63,6 +63,9 @@ fn machine(image: &[u8], flash: Option<Vec<u8>>, disc: Option<&[u8]>) -> Machine
         Some(flash) => {
             m.board.flash = flash;
             m.radio.version.copy_from_slice(index.audver.as_bytes());
+            if let Ok(v) = std::env::var("RNSE_AALOOP_RADIO") {
+                m.radio.version.copy_from_slice(v.as_bytes());
+            }
         }
         None => m.install(v, &index),
     }
@@ -71,10 +74,12 @@ fn machine(image: &[u8], flash: Option<Vec<u8>>, disc: Option<&[u8]>) -> Machine
     }
     m.set_ignition(true);
     m.start_os(v).unwrap();
-    m.hook_printf(Machine::known_printf(&v.module("OSM").unwrap().version).unwrap());
+    let osm = v.module("OSM").unwrap();
+    m.hook_printf(Machine::known_printf(&osm.version).or_else(|| Machine::find_printf(osm)).expect("printf address of this OS"));
     let ldm = v.module("LDM").unwrap();
     m.hook_printf_also(Machine::known_printf(&ldm.version).expect("printf address of this loader"));
-    if let Some(app) = Machine::known_app_printf(&v.module("APM").unwrap().version) {
+    let apm = v.module("APM").unwrap();
+    if let Some(app) = Machine::known_app_printf(&apm.version).or_else(|| Machine::find_printf(apm)) {
         m.hook_printf_also(app);
     }
     m
@@ -111,8 +116,9 @@ fn installed(flash: &[u8], disc: &[u8]) {
 fn left_in(image: &[u8], flash: Vec<u8>, index: &str) -> Vec<u8> {
     let mut m = machine(image, Some(flash), Some(image));
     let ms = m.cycles_per_ms();
-    for _ in 0..150 {
-        assert_eq!(m.run(1_000 * ms), Stop::Budget, "{:?}", m.cpu.fault);
+    let secs: u32 = std::env::var("RNSE_AALOOP_SECS").ok().and_then(|s| s.parse().ok()).unwrap_or(150);
+    for s in 0..secs {
+        assert_eq!(m.run(1_000 * ms), Stop::Budget, "after {} s: {:?}\n{}", s, m.cpu.fault, { let t = console(&m); t[t.len().saturating_sub(2500)..].to_string() });
     }
     let text = console(&m);
     assert!(!text.contains("FLASH ERASE") && !m.reset_requested, "the disc is taken for an update again");
@@ -128,7 +134,9 @@ fn a_longer_apfm_that_does_nothing_and_the_way_back() {
     let unit = std::fs::read(path).expect("RNSE_UNIT_DISC is not readable");
     let variants = fw::load_variants(&unit).unwrap();
     let v = variants.iter().find(|v| v.name == "V575").expect("RNSE_UNIT_DISC has no V575");
-    assert_eq!(v.module("OSM").unwrap().version, "V57510AA", "the unit's software is not 10AA");
+    let os = v.module("OSM").unwrap().version.clone();
+    assert!(os == "V57510AA" || os == "V5751050", "the unit's software is neither 10AA nor 1050: {}", os);
+    println!("the unit's software: {}", os);
     let was = fw::IndexInfo::from_disc(&unit, "V575").unwrap().sofidx.clone();
     println!("the unit's software: index {}", was);
 
@@ -177,4 +185,46 @@ fn a_longer_apfm_that_does_nothing_and_the_way_back() {
     assert!(without[a..a + 0x100].iter().all(|&b| b == 0xff), "the program's place in flash is not erased");
     let screen = left_in(&back, without, BACK);
     assert!(screen == stock, "the screen after the way back is not the unit's own");
+}
+
+/// What the stock software writes to its flash by itself in the first
+/// minutes after an update, with no disc: the count and the places.
+#[test]
+fn what_stock_writes_to_flash_after_an_update() {
+    let Ok(path) = std::env::var("RNSE_UNIT_DISC") else { return };
+    let image = std::fs::read(path).unwrap();
+    let mut back = image.clone();
+    fw::set_disc_index(&mut back, "V575", BACK).unwrap();
+    let flash = update(&image, None, &back);
+    let mut m = machine(&back, Some(flash.clone()), None);
+    let ms = m.cycles_per_ms();
+    let secs: u32 = std::env::var("RNSE_AALOOP_SECS").ok().and_then(|s| s.parse().ok()).unwrap_or(420);
+    let (mut e, mut p) = (m.board.flash_ctl.erased_sectors, m.board.flash_ctl.programmed_words);
+    for s in 0..secs {
+        let stop = m.run(1_000 * ms);
+        let (e1, p1) = (m.board.flash_ctl.erased_sectors, m.board.flash_ctl.programmed_words);
+        if e1 != e || p1 != p {
+            println!("second {}: {} sectors erased, {} words programmed", s, e1 - e, p1 - p);
+            e = e1;
+            p = p1;
+        }
+        if stop != Stop::Budget {
+            println!("second {}: stopped {:?} reset {} {:?}", s, stop, m.reset_requested, m.cpu.fault);
+            break;
+        }
+    }
+    let mut runs: Vec<(usize, usize)> = Vec::new();
+    for i in 0..flash.len() {
+        if flash[i] != m.board.flash[i] {
+            match runs.last_mut() {
+                Some(r) if i - r.1 < 0x100 => r.1 = i,
+                _ => runs.push((i, i)),
+            }
+        }
+    }
+    for r in &runs {
+        println!("flash differs {:08x}-{:08x}", r.0, r.1);
+    }
+    let text = console(&m);
+    println!("{}", &text[text.len().saturating_sub(1500)..]);
 }
