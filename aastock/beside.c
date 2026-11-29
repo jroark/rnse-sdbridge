@@ -21,6 +21,7 @@
 
 static u16 surface[STRIDE * LINES] __attribute__((aligned(32)));
 static u32 front, plane_set;
+static volatile u32 put_back, put_back_from, set_again, set_again_mode;
 /* The viewer's own picture buffer (YCbCr, 832 x 496 with the picture at
  * 16, 8: ../aaviewer's show_yuv) in the place of the surface, while it
  * draws its pictures so: its physical address, the plane's mode for it
@@ -83,8 +84,11 @@ void beside_tick(void)
     if (!front || !plane_set)
         return;
     v = REG32(DPPR);
-    if ((v & 15) != (8 | (OURS - 1)))
+    if ((v & 15) != (8 | (OURS - 1))) {
         REG32(DPPR) = priority(v, 1);
+        put_back++;                 /* for the black box (beside_task says it) */
+        put_back_from = v;
+    }
 }
 
 /* From the viewer: its picture is in the buffer at `at` (physical),
@@ -135,8 +139,29 @@ void beside_task(void)
     {
         u32 yuv = yuv_at;
         if (front && (REG32(PLANE(OURS) + 0x00) != (yuv ? yuv_mode : MODE) || REG32(PLANE(OURS) + 0x20) != (yuv ? yuv : PHYS(surface))
-                      || REG32(PLANE(OURS) + 0x10) != 800) && yuv == yuv_at)
+                      || REG32(PLANE(OURS) + 0x10) != 800) && yuv == yuv_at) {
+            set_again_mode = REG32(PLANE(OURS) + 0x00);
+            set_again++;
             plane_setup();
+        }
+    }
+    /* The black box (events 13 and 14, once a second at most): how
+     * often the stock software put its own planes in front and what it
+     * wrote, and how often it changed our plane. */
+    {
+        static u32 said_back, said_again, n;
+        if (++n % 50 == 0) {
+            if (put_back != said_back) {
+                said_back = put_back;
+                box_event(13, put_back_from);
+                box_event(15, said_back);
+            }
+            if (set_again != said_again) {
+                said_again = set_again;
+                box_event(14, set_again_mode);
+                box_event(16, said_again);
+            }
+        }
     }
     /* A bridge that was read and has gone silent (its power, its
      * cable): the last picture would stand there for good.  The stock
