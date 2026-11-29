@@ -36,6 +36,7 @@
 #include "hardware/sync.h"
 #include "hardware/irq.h"
 #include "hardware/vreg.h"
+#include "hardware/watchdog.h"
 #include "hardware/structs/systick.h"
 #include "lwip/tcp.h"
 #include "sd.pio.h"
@@ -48,6 +49,7 @@
 #include "../src/dhcpd.h"
 #include "plog.h"
 #include "hu_cert.h"
+#include "../aaviewer/adpcm.h"
 
 #define CMD_PIN 3
 #define DAT0_PIN 4
@@ -334,6 +336,11 @@ static struct pbuf *q[QN];            /* the phone's bytes, as lwIP gave them */
 static unsigned qh, qt;
 static struct pbuf *seg;              /* the piece of q[qt] given to the feed */
 static uint64_t link_bytes, heard_us;
+/* For the status line: the phone's bytes refused (the queue full), the
+ * main loop's longest turn this second (a turn too long and the CYW43's
+ * own buffer can run over), and lost segments seen (out-of-order data
+ * waiting in lwIP). */
+static volatile uint32_t refused, loop_max_us, ooseq_seen;
 
 static uint32_t ms(void)
 {
@@ -357,8 +364,11 @@ static err_t on_recv(void *arg, struct tcp_pcb *pcb, struct pbuf *p, err_t err)
     }
     /* (A new connection's bytes wait in lwIP until it is the link: the
      * queue is the old one's until then.) */
-    if (pcb != link_pcb || qh - qt == QN)
+    if (pcb != link_pcb || qh - qt == QN) {
+        if (pcb == link_pcb)
+            refused++;
         return ERR_MEM; /* (lwIP keeps it and offers it again) */
+    }
     q[qh++ % QN] = p;
     heard_us = time_us_64();
     return ERR_OK;
@@ -550,6 +560,25 @@ static uint32_t dropped_videos, dropped_bytes;
  * and showed nothing). */
 static int key_wanted = 1;
 static uint32_t keys_asked;
+/* The sound as IMA ADPCM (aaviewer/adpcm.h, aalink.h's *_ADPCM types)
+ * while the viewer says it takes it (AALINK_IN_ADPCM, every 2 s; heard
+ * within the last 10): a quarter of the 192 KB/s the phone's media sound
+ * is, and of the card's blocks the unit reads for it.  The state goes on
+ * from message to message; each message starts with it. */
+#define ADPCM_HEARD_MS 10000
+static uint32_t adpcm_heard;           /* ms | 1, 0 never */
+static int adpcm_on[AA_FEED_CHANNELS]; /* this message of the channel is ADPCM */
+static struct adpcm adpcm_state[AA_FEED_CHANNELS][2];
+static uint8_t adpcm_part[AA_FEED_CHANNELS][4]; /* a sample frame begun */
+static uint32_t adpcm_part_len[AA_FEED_CHANNELS];
+static int adpcm_nibble[AA_FEED_CHANNELS];      /* mono: a code waiting for its pair, -1 none */
+static uint32_t adpcm_in, adpcm_out;           /* bytes, for the log */
+
+static int adpcm_wanted(void)
+{
+    return adpcm_heard && ms() - adpcm_heard < ADPCM_HEARD_MS;
+}
+
 static uint32_t ns_room(void *ctx)
 {
     return unit_seen ? aa_streamsink_room(ctx) : 1u << 20;
@@ -566,11 +595,66 @@ static void ns_begin(void *ctx, int ch, int type, int key)
         dropping[ch] = !unit_seen;
     if (ch == 0 && type == AALINK_PICTURE && unit_seen && key)
         key_wanted = 0;
-    if (!dropping[ch])
-        aa_streamsink_begin(ctx, ch, type, key);
+    adpcm_on[ch] = 0;
+    if (dropping[ch])
+        return;
+    if (ch > 0 && type >= AALINK_SOUND_MEDIA && type <= AALINK_SOUND_SYSTEM && adpcm_wanted()) {
+        uint8_t h[2 * ADPCM_HEADER];
+        int c, channels = type == AALINK_SOUND_MEDIA ? 2 : 1;
+        aa_streamsink_begin(ctx, ch, type + (AALINK_SOUND_MEDIA_ADPCM - AALINK_SOUND_MEDIA), key);
+        for (c = 0; c < channels; c++)
+            adpcm_put_header(&adpcm_state[ch][c], h + ADPCM_HEADER * c);
+        (void)aa_streamsink_add(ctx, ch, h, (uint32_t)(ADPCM_HEADER * channels));
+        adpcm_on[ch] = channels;
+        adpcm_part_len[ch] = 0;
+        adpcm_nibble[ch] = -1;
+        return;
+    }
+    aa_streamsink_begin(ctx, ch, type, key);
+}
+
+/* The phone's samples (16 bits, little-endian, interleaved) of a
+ * message as codes, put in the stream; what does not make a whole frame
+ * kept for the next piece. */
+static uint32_t adpcm_add(void *ctx, int ch, const uint8_t *p, uint32_t n)
+{
+    uint8_t out[256];
+    uint32_t o = 0, i, fb = 2u * (uint32_t)adpcm_on[ch];
+    adpcm_in += n;
+    for (i = 0; i < n; i++) {
+        adpcm_part[ch][adpcm_part_len[ch]++] = p[i];
+        if (adpcm_part_len[ch] < fb)
+            continue;
+        adpcm_part_len[ch] = 0;
+        {
+            const uint8_t *f = adpcm_part[ch];
+            int l = adpcm_encode(&adpcm_state[ch][0], (int16_t)(f[0] | f[1] << 8));
+            if (adpcm_on[ch] == 2) {
+                int r = adpcm_encode(&adpcm_state[ch][1], (int16_t)(f[2] | f[3] << 8));
+                out[o++] = (uint8_t)(l | r << 4);
+            } else if (adpcm_nibble[ch] < 0) {
+                adpcm_nibble[ch] = l;
+            } else {
+                out[o++] = (uint8_t)(adpcm_nibble[ch] | l << 4);
+                adpcm_nibble[ch] = -1;
+            }
+        }
+        if (o == sizeof out) {
+            (void)aa_streamsink_add(ctx, ch, out, o);
+            adpcm_out += o;
+            o = 0;
+        }
+    }
+    if (o) {
+        (void)aa_streamsink_add(ctx, ch, out, o);
+        adpcm_out += o;
+    }
+    return n;
 }
 static uint32_t ns_add(void *ctx, int ch, const uint8_t *p, uint32_t n)
 {
+    if (!dropping[ch] && adpcm_on[ch])
+        return adpcm_add(ctx, ch, p, n);
     if (!dropping[ch])
         return aa_streamsink_add(ctx, ch, p, n);
     dropped_bytes += n;
@@ -578,6 +662,14 @@ static uint32_t ns_add(void *ctx, int ch, const uint8_t *p, uint32_t n)
 }
 static void ns_end(void *ctx, int ch)
 {
+    if (!dropping[ch] && adpcm_on[ch] == 1 && adpcm_nibble[ch] >= 0) {
+        /* (An odd number of samples: the last byte's second code is no
+         * sample's.) */
+        uint8_t last = (uint8_t)adpcm_nibble[ch];
+        (void)aa_streamsink_add(ctx, ch, &last, 1);
+        adpcm_nibble[ch] = -1;
+    }
+    adpcm_on[ch] = 0;
     if (!dropping[ch])
         aa_streamsink_end(ctx, ch);
     else if (ch == 0)
@@ -588,6 +680,21 @@ static uint32_t ns_videos_out(void *ctx)
 {
     return aa_streamsink_videos_out(ctx) + dropped_videos;
 }
+/* The viewer's inputs, but its "I take ADPCM" kept here. */
+static int ns_input_take(void *ctx, uint16_t *code)
+{
+    while (aa_streamsink_input_take(ctx, code)) {
+        if (AALINK_IN_KIND(*code) == 0 && (*code & 0xff) == AALINK_IN_ADPCM) {
+            if (!adpcm_heard)
+                printf("the viewer takes ADPCM sound: sound sent as ADPCM from now on\n");
+            adpcm_heard = ms() | 1;
+            continue;
+        }
+        return 1;
+    }
+    return 0;
+}
+
 static uint32_t ns_key_asked(void *ctx)
 {
     static int asked;
@@ -662,7 +769,7 @@ static void stats(void)
     if (link_pcb && feed.ses.state == AA_S_AUTHED) {
         printf("%4lus: video %lu fps; TCP %lu KB/s; decrypting %lu%%; %lu acks; stream %lu of %u blocks, %lu pauses, "
                "sound %lu KB/s, %lu dropped; card %s, %lu reads, %lu KB/s out (slowest %lu clocks, bad CRC %lu)%s; "
-               "unit behind %lu%s%s\n",
+               "unit behind %lu%s%s; loop max %lu ms, refused %lu, lost %lu; adpcm %lu%%\n",
             (unsigned long)((link_us(NULL) - feed.ses.t_auth) / 1000000), (unsigned long)((feed.videos_in - last_videos) * 1000 / dt),
             (unsigned long)((link_bytes - last_link) * 1000 / 1024 / dt),
             (unsigned long)((feed.ses.decrypt_us - last_decrypt) / 10 / dt), (unsigned long)feed.ses.hu.v.acks,
@@ -671,7 +778,9 @@ static void stats(void)
             state_names[card.state], (unsigned long)(reads - last_reads), (unsigned long)((b - last_blocks) * 512 / 1024 * 1000 / dt),
             (unsigned long)(slowest * 169 / (mhz * 10) + 1), (unsigned long)card.bad_crc, log_lost ? " (log lost some)" : "",
             (unsigned long)feed.backlog, feed.dropped_bytes ? " (bytes dropped!)" : "",
-            unit_seen ? "" : "; no unit yet: pictures dropped");
+            unit_seen ? "" : "; no unit yet: pictures dropped", (unsigned long)(loop_max_us / 1000), (unsigned long)refused,
+            (unsigned long)ooseq_seen, (unsigned long)(adpcm_in ? adpcm_out * 100 / adpcm_in : 0));
+        loop_max_us = 0;
         (void)last_messages;
     } else if (quiet++ % 10 == 0) {
         printf("picoaa %s: no session (%s); bluetooth: %d paired, headset %s, AA channel %s, %d starts; card %s, %lu reads\n",
@@ -719,6 +828,40 @@ flash_safety_helper_t *get_flash_safety_helper(void)
     return &flash_helper;
 }
 
+/* The CYW43 that stops answering: on the bench 193 its bus took a
+ * header wrong ("hdr mismatch") after 3 to 10 minutes, at 50, 33 and
+ * 25 MHz and either way of sampling, and from then on every send stalled
+ * for good (its transmit credits lost: "STALL ... timeout", "send_ethernet
+ * failed").  The driver has no way back from that.  The sends are
+ * watched here; after 3 s of nothing but failures the board starts
+ * again (the watchdog): the card is gone for some 2 s, the viewer finds
+ * it again, the phone comes back over Bluetooth. */
+static netif_linkoutput_fn cyw43_out;
+static volatile uint32_t out_fail_since, out_fails;
+static err_t watched_out(struct netif *n, struct pbuf *p)
+{
+    err_t e = cyw43_out(n, p);
+    if (e == ERR_OK) {
+        out_fail_since = 0;
+    } else {
+        out_fails++;
+        if (!out_fail_since)
+            out_fail_since = ms() | 1;
+    }
+    return e;
+}
+
+static void watch_cyw43(void)
+{
+    if (!out_fail_since || ms() - out_fail_since < 3000)
+        return;
+    printf("the CYW43 has stopped answering (%lu sends failed): the board starts again\n", (unsigned long)out_fails);
+    busy_wait_ms(100); /* (the line out) */
+    watchdog_reboot(0, 0, 0);
+    for (;;)
+        tight_loop_contents();
+}
+
 static int listen_on(uint16_t port)
 {
     struct tcp_pcb *l = tcp_new_ip_type(IPADDR_TYPE_V4);
@@ -746,6 +889,8 @@ static void wireless_start(void)
     IP4_ADDR(&ip, 192, 168, 4, 1);
     IP4_ADDR(&mask, 255, 255, 255, 0);
     netif_set_addr(n, &ip, &mask, &ip);
+    cyw43_out = n->linkoutput;
+    n->linkoutput = watched_out;
     if (dhcpd_start(&ip, &mask) || listen_on(AA_PORT))
         printf("lwip: a server did not start\n");
     plog_serve();
@@ -773,8 +918,15 @@ static void core1(void)
     irq_set_priority(DMA_IRQ_0, 0x40);
     irq_set_enabled(DMA_IRQ_0, true);
     wireless_start();
+    uint32_t turn = time_us_32();
     for (;;) {
+        uint32_t now_us = time_us_32();
+        if (now_us - turn > loop_max_us)
+            loop_max_us = now_us - turn;
+        turn = now_us;
         cyw43_arch_poll();
+        if (link_pcb && link_pcb->ooseq)
+            ooseq_seen++;
         take_fresh();
         if (link_pcb || link_dead) {
             if (link_dead)
@@ -790,6 +942,7 @@ static void core1(void)
         if (link_pcb)
             aa_feed_run(&feed);
         stats();
+        watch_cyw43();
         led();
     }
 }
@@ -878,6 +1031,7 @@ int main(void)
         sink.end = ns_end;
         sink.videos_out = ns_videos_out;
         sink.key_asked = ns_key_asked;
+        sink.input_take = ns_input_take;
         sink.phone = ns_phone;
         feed.event = on_event;
         aa_feed_init(&feed, link_send, link_us, NULL, &cert, AA_MAX_UNACKED, &sink);
