@@ -121,6 +121,12 @@ fn card(stream: &std::path::Path) -> Option<Vec<u8>> {
 /// The same with `ms` milliseconds of a 1 kHz tone as the phone's media
 /// sound, between the pictures and after them.
 fn card_with_sound(stream: &std::path::Path, ms: u32) -> Option<Vec<u8>> {
+    card_with_sound_as(stream, ms, false)
+}
+
+/// The same with the sound as IMA ADPCM (aaviewer/adpcm.h), as the picow
+/// board sends it to a viewer that takes it.
+fn card_with_sound_as(stream: &std::path::Path, ms: u32, adpcm: bool) -> Option<Vec<u8>> {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -135,6 +141,9 @@ fn card_with_sound(stream: &std::path::Path, ms: u32) -> Option<Vec<u8>> {
     let image = dir.join("card.img");
     let mut run = std::process::Command::new(&tool);
     run.arg(&image).arg(stream);
+    if adpcm {
+        run.env("RNSE_ADPCM", "1");
+    }
     if ms > 0 {
         run.arg(ms.to_string());
     }
@@ -1108,4 +1117,46 @@ fn viewer_bench_on_the_193() {
     for (i, (g, w)) in got.iter().zip(want.iter()).enumerate() {
         assert_eq!(g.trim_start_matches('0'), w.trim_start_matches('0'), "frame {}: {}", i, text);
     }
+}
+
+/// The phone's sound as IMA ADPCM on the 193 (aalink.h's *_ADPCM types,
+/// from a board that has heard the viewer take them): the 1 kHz tone
+/// heard, at the levels sent (the left at half the right's), with no gap.
+/// (ADPCM's own error is not the PCM test's: no test of each step here.)
+#[test]
+fn viewer_plays_adpcm_sound_on_the_193() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let Some(program) = build_193() else { return };
+    let Some(card) = card_with_sound_as(&root.join("tests/data/margin.264"), 3000, true) else { return };
+    let mut m = start_193(&program, card);
+    m.speaker = Some(Vec::new());
+    let ms = m.cycles_per_ms();
+    for _ in 0..60 {
+        if console(&m).contains("BRIDGE IN SLOT") {
+            break;
+        }
+        assert_eq!(m.run(100 * ms), Stop::Budget, "{:?}: {}", m.cpu.fault, console(&m));
+    }
+    assert!(m.panel_knob("volume", 18));
+    for _ in 0..60 {
+        assert_eq!(m.run(100 * ms), Stop::Budget, "{:?}: {}", m.cpu.fault, console(&m));
+    }
+    let text = console(&m);
+    assert!(text.contains("aaviewer: frame 11 "), "{}", text);
+    let heard = m.speaker.take().unwrap();
+    let right: Vec<i16> = heard.iter().skip(1).step_by(2).copied().collect();
+    let left: Vec<i16> = heard.iter().step_by(2).copied().collect();
+    let from = right.iter().position(|v| v.abs() > 8000).unwrap_or_else(|| panic!("no tone heard ({} samples): {}", right.len(), text));
+    let tone = &right[from..(from + 110_250).min(right.len())];
+    assert!(tone.len() >= 88_200, "only {} samples of the tone: {}", tone.len(), text);
+    let pitches: Vec<u32> = tone.chunks(22_050).map(|c| 2 * c.windows(2).filter(|w| w[0] < 0 && w[1] >= 0).count() as u32).collect();
+    for p in &pitches[..pitches.len() - 1] {
+        assert!(p.abs_diff(1000) <= 8, "1 kHz each half second: {:?}", pitches);
+    }
+    let peak = tone.iter().map(|v| i32::from(*v).abs()).max().unwrap();
+    assert!(peak > 15_000 && peak < 18_500, "peak {}", peak);
+    let lpeak = left[from..from + tone.len()].iter().map(|v| i32::from(*v).abs()).max().unwrap();
+    assert!((lpeak * 2 - peak).abs() < peak / 10, "left {} right {}", lpeak, peak);
+    let gaps: Vec<u32> = text.lines().filter_map(|l| l.split(" gaps ").nth(1)).filter_map(|n| n.split(';').next()?.trim().parse().ok()).collect();
+    assert!(!gaps.is_empty() && gaps.iter().all(|&g| g == 0), "gaps: {:?}", gaps);
 }

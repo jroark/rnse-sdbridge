@@ -53,6 +53,7 @@
 #include "rnse.h"
 #include "h264bsd_decoder.h"
 #include "aalink.h"
+#include "adpcm.h"
 #include "../aaview/handoff.h"
 #include "log.h"
 #include "camera.h"
@@ -1130,9 +1131,13 @@ static struct source sources[3] = {
 };
 
 /* A block's samples (16-bit, little-endian) into its source's FIFO. */
+static u32 sound_block_frames = AALINK_PAYLOAD / 4;
+
 static void sound_put(int type, const u8 *p, u32 n)
 {
     struct source *f = &sources[type - AALINK_SOUND_MEDIA];
+    if (type == AALINK_SOUND_MEDIA)
+        sound_block_frames = AALINK_PAYLOAD / 4;
     u32 k, frames = n / (2 * f->channels);
     for (k = 0; k < frames; k++) {
         s16 *at;
@@ -1147,6 +1152,61 @@ static void sound_put(int type, const u8 *p, u32 n)
         p += 2 * f->channels;
         f->in++;
     }
+}
+
+/* A block of ADPCM sound (aalink.h AALINK_SOUND_*_ADPCM, adpcm.h): a
+ * message's first block starts with each channel's state; the codes
+ * decoded into the source's FIFO as sound_put puts samples.  A message
+ * whose start was not seen is dropped. */
+static struct {
+    struct adpcm st[2];
+    int on;
+} sound_adpcm[3];
+/* The media's frames a block of the stream can hold, as it comes: a
+ * read of RUN blocks is made only while the FIFO has room for that many
+ * (PCM stereo 4 bytes a frame; ADPCM 1, so four times as many):
+ * sound_block_frames, above sound_put. */
+
+static void sound_put_adpcm(int type, u16 flags, const u8 *p, u32 n)
+{
+    int k = type - AALINK_SOUND_MEDIA_ADPCM, c;
+    struct source *f = &sources[k];
+    u32 i;
+    if (k == 0)
+        sound_block_frames = AALINK_PAYLOAD;
+    if (flags & AALINK_START) {
+        if (n < ADPCM_HEADER * f->channels) {
+            sound_adpcm[k].on = 0;
+            return;
+        }
+        for (c = 0; c < (int)f->channels; c++)
+            adpcm_get_header(&sound_adpcm[k].st[c], p + ADPCM_HEADER * c);
+        p += ADPCM_HEADER * f->channels;
+        n -= ADPCM_HEADER * f->channels;
+        sound_adpcm[k].on = 1;
+    }
+    if (!sound_adpcm[k].on)
+        return;
+    for (i = 0; i < n; i++) {
+        int b = p[i], j, samples = f->channels == 2 ? 1 : 2;
+        for (j = 0; j < samples; j++) {
+            s16 *at;
+            if (f->in - f->out >= f->frames - 1) {
+                f->dropped++;
+                continue;
+            }
+            at = f->buf + (f->in % f->frames) * f->channels;
+            if (f->channels == 2) {
+                at[0] = (s16)adpcm_decode(&sound_adpcm[k].st[0], b & 15);
+                at[1] = (s16)adpcm_decode(&sound_adpcm[k].st[1], b >> 4);
+            } else {
+                at[0] = (s16)adpcm_decode(&sound_adpcm[k].st[0], j ? b >> 4 : b & 15);
+            }
+            f->in++;
+        }
+    }
+    if (flags & AALINK_END)
+        sound_adpcm[k].on = 0;
 }
 
 /* The frames of sound the media FIFO has room for. */
@@ -1785,7 +1845,10 @@ static int take(const u8 *b)
     /* Sound: played as it comes, not gathered (its blocks come between
      * a picture's). */
     if (AALINK_IS_SOUND(AALINK_TYPE(flags))) {
-        sound_put((int)AALINK_TYPE(flags), b + AALINK_HEADER, used);
+        if (AALINK_IS_ADPCM(AALINK_TYPE(flags)))
+            sound_put_adpcm((int)AALINK_TYPE(flags), flags, b + AALINK_HEADER, used);
+        else
+            sound_put((int)AALINK_TYPE(flags), b + AALINK_HEADER, used);
         next_seq++;
         blocks_in++;
         bytes_in += used;
@@ -2029,7 +2092,7 @@ static void busy_read(void)
     u32 now = millis(), want = (s32)(head_hint - next_seq) > 0 ? head_hint - next_seq : 0;
     if (in_busy_read || now - busy_read_at < (want ? 8u : 20u))
         return;
-    if (sound_room() < RUN * (AALINK_PAYLOAD / 4) || msg_used + RUN * 512 >= MSG_ROOM)
+    if (sound_room() < RUN * sound_block_frames || msg_used + RUN * 512 >= MSG_ROOM)
         return;
     in_busy_read = 1;
     busy_read_at = now;
@@ -2386,6 +2449,9 @@ static void report(void)
     /* The faceplate's line: overruns cleared (the kit's panel_getc),
      * and whether the controller is up. */
     say(0xde, 0, panel_overruns, (u32)panel_online());
+    /* (To the bridge: this viewer takes the sound as ADPCM, aalink.h.) */
+    if (link_up && !dead)
+        send_input(AALINK_IN_ADPCM);
 #ifdef AA_SKIP_FILTER
     say(0xde, 1, h264bsdFilterSkipped, AA_SKIP_FILTER);
 #endif
@@ -2739,7 +2805,7 @@ int main(void)
             /* No more read while the sound has no room for a run of it
              * (the phone sends it as it plays: only a bridge that has
              * kept much of it gives so much at once). */
-            if (sound_room() < RUN * (AALINK_PAYLOAD / 4)) {
+            if (sound_room() < RUN * sound_block_frames) {
                 pause(5);
                 inputs();
                 report(); /* (the reports go on while it waits) */
@@ -2759,7 +2825,7 @@ int main(void)
                     got += (u32)r;
                     want = (s32)(head_hint - next_seq) > 0 ? head_hint - next_seq : 0;
                     sound_pump();
-                } while (want && got < 512 && sound_room() >= RUN * (AALINK_PAYLOAD / 4) && msg_used + RUN * 512 < MSG_ROOM);
+                } while (want && got < 512 && sound_room() >= RUN * sound_block_frames && msg_used + RUN * 512 < MSG_ROOM);
                 if (r > 0 || got)
                     r = (int)got;
             }
