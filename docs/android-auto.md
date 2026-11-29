@@ -521,15 +521,18 @@ Two builds:
   between Android Auto and the stock screens.  A short MEDIA is the
   stock software's key as before.
 
-What it uses of the stock software, all found in the emulator for OS
-V57510AA (`aastock/main.c`, `start.S`; a disc of another build is
-refused when packed, by the words the patches expect):
+What it uses of the stock software, found in the emulator for OS
+V57510AA and at the same addresses in V5751050, the software of the
+disc of index 0230 (`aastock/find/find.py` finds them in a build's OS
+module by the routines' first instructions; `aastock/main.c`,
+`start.S`; a disc of another build is refused when packed, by the words
+the patches expect):
 
 | | |
 |---|---|
-| memory | 8 MiB (6 in the take-over build) claimed at stage 1 from the boot ROM's pool, as the stock modules claim theirs (TRAPA #62, services 4 and 5); it comes out of what becomes the OS's heap |
+| memory | 8 MiB (6 in the take-over build) claimed at stage 2 from the boot ROM's pool, where and as the stock modules claim theirs (TRAPA #62, services 4 and 5), behind `APFM`'s own claim; it comes out of what becomes the OS's heap.  Not at stage 1: on a unit a claim made there does not hold (below) |
 | a task | TRAPA #32 with 30 in r2 and a description in r4 (id, entry, priority, stack, size), at stage 2, as `APFM` does for its own task; delay: 10 in r2, milliseconds in r4.  Ids 0x5d and 0x5e, the viewer at priority 60 |
-| time | the stock tick's handler, in the table the interrupt entry uses (as rnse-sdk's `examples/side193`) |
+| time | the stock tick's handler, in the table the interrupt entry uses (as rnse-sdk's `examples/side193`), put there by the task once the stock software runs: the third stage, where it was done at first, is not called on a unit |
 | cards | beside: the kit's own SD code (`src/hw193.c` of rnse-sdk) on the host the stock driver has, in turns with it: under the stock driver's semaphore (taken with `0x80653b44`, given back with `0x80653b10`, its number at 0x8ead1118 + 0x2ae), with the host's registers put back before it is given back.  The take-over build's look for a phone still goes through the stock driver (`0x80653598(drive, sector, buffer, count)`), which only works for a card the stock driver has started |
 | keys | the faceplate driver's routines for a report of the keys and for one of the knobs, in its table of messages (the words at 0x8054ea10 and 0x8054ea14): ours in their place change the report and call them |
 | picture | plane 4 of the display unit, which the stock software leaves out of use, with a surface of our own, put in front through the priority register; the tick puts it back within a millisecond of the stock software writing that register |
@@ -585,35 +588,67 @@ Not done, and what stands in the way of a unit:
 
 ### The diagnostic resident (`aastock/diag.c`)
 
-(2026-11-23.  Emulator only; not on a unit.)  A second program for the
-same place behind `APFM`, to ask a unit that runs the stock software:
-rnse-sdk's `examples/side193` (the monitor that answered on a bench 193
-from a disc) started by the stock software itself at every start.  It
-changes no word of the stock software, starts no task, reads no key and
-calls nothing of the stock software; it claims 64 KiB as `aastock`
-does, goes in front of the tick handler at stage 3 and answers on CAN
-(requests 0x7F2, answers 0x7F3, a block's bytes 0x7F9, records 0x7F8;
-`mon193`'s protocol, which rnse-sdk's `tools/bench193.py` speaks).  The
-fault of the unit run is put right: a frame counts as sent when the
-controller acknowledges it.
+A second program for the same place behind `APFM`, to ask a unit that
+runs the stock software: rnse-sdk's `examples/side193` (the monitor
+that answered on a bench 193 from a disc) started by the stock software
+itself at every start.  It changes no word of the stock software, reads
+no key and calls nothing of the stock software but the OS's services
+for a task; it claims 64 KiB at stage 2, describes a task there, and
+the task puts it in front of the tick handler once the stock software
+runs; from the tick it answers on CAN (requests 0x7F2, answers 0x7F3, a
+block's bytes 0x7F9, records 0x7F8; `mon193`'s protocol, which
+rnse-sdk's `tools/bench193.py` speaks).  A frame counts as sent when
+the controller acknowledges it.
 
     DIAG=1 aastock/build.sh                                   # out/aadiag.bin
-    rnse staged NA_FW_0320_0350.iso V575 aastock/out/aadiag.bin aadiag-0330.iso --index 0330
-    rnse reindex NA_FW_0320_0350.iso V575 0340 stock-0340.iso  # the way back
+    rnse staged NA_FW_0230_0260.iso V575 aastock/out/aadiag.bin aadiag.iso --index NNNN
 
-Tested (`tests/aadiag.rs`, arbitrary RAM and the caches modelled): its
-answers beside the stock software (a block of 52 frames with its CRC
-among them), writes to the flash and the battery-backed memory refused,
-the stock software's screens, keys and own frames as without it, OFF;
-the display opening and a disc ejected with it as without it; and the
-whole way there and back by the stock software's own update: stock
-0320 with the 0330 disc in the drive installs it, the unit starts with
-the resident answering, with the stock disc as 0340 in the drive it is
-gone and the flash has the stock modules byte for byte.
+Tested (`tests/aadiag.rs`, arbitrary RAM and the caches modelled, with
+the disc of 10AA or of 1050): its answers beside the stock software (a
+block of 52 frames with its CRC among them), writes to the flash and
+the battery-backed memory refused, the stock software's screens, keys
+and own frames as without it, OFF; the display opening and a disc
+ejected with it as without it; and the whole way there and back by the
+stock software's own update.
 
-What a unit could still do differently: the loader has taken the
-longer module from the moved container only in the emulator; the pool
-may stand elsewhere when a real boot ROM calls stage 1 (then the
-program does nothing, by its own check); and a program that hung in
-its stages would leave a unit that does not start, which no disc is
-known to mend.
+**On a bench 193** (H07, software 1050 from the disc of index 0230,
+2026-11-28).  Four versions went on the unit, the first three silent;
+what each showed (read from its RAM with rnse-sdk's `examples/dump193`
+pushed to the SD loader, and at last asked of the program itself):
+
+| version | what it did | what the unit showed |
+|---|---|---|
+| a program that only returns | nothing | the longer module installs, the software runs as before for as long as it was left, a disc left in at its own index is not taken again |
+| 2 | RAM claimed at stage 1, tick hooked at stage 3 | silent.  Its mark was set, and the operating system's pool header stood in the RAM it had claimed: a claim at stage 1 does not hold |
+| 3 | RAM claimed at stage 2 | silent.  The claim held, the pool had stood at 0x0caf0fe8 as in the emulator; nothing of stage 3 |
+| 4 | stage 3 counted, and a task that hooks the tick | **answers.**  Stage 3 was called 0 times; the task's description was taken (answer 0), the task hooked the tick (table 0x8e8d0400, handler 0x804cc3e4, VBR 0x80400290); 301 clock records in ten minutes without a gap, no frame given up, display and eject as on the stock unit |
+
+So a program behind `APFM` claims its RAM and describes its tasks at
+stage 2 and does everything else from a task.  rnse's stand-in for the
+boot ROM was changed to fail where the unit did.
+
+The same day showed what does *not* run on that unit: the software of
+index 0320 (10AA) with the anti-theft patch for a changed drive
+(`drive-swap-0340.iso`), with the unit's own drive back in it,
+restarted about 195 s after every start and left one wrong word in the
+OS module (0x00401554), after which the boot ROM asked for a disc.
+That is that image's doing, not a longer `APFM`'s; the cause was not
+looked for.
+
+### Writing `APFM` over CAN (`aastock/apfmwrite/`)
+
+For a bench unit, asked for, and the one program here that writes
+flash: pushed to the SD loader (`canbench.py run PORT LOG --push
+aastock/out/apfmwrite-193.bin`, the loader disc in the drive), it
+erases the one block the module `APFM` lies in (128 KiB at 0x00b00000)
+and writes the module it carries, then starts the unit again.  It
+checks first that its module is an `APFM` for that address with the
+sum in its header, that the flash has one of the same version there and
+the directory names it, and that the block is erased behind it; no
+command goes to an address outside the block.  The commands are the
+stock loader's.  `aastock/apfmwrite/build.sh DISC.iso` makes it from a
+disc `rnse staged` wrote.  On the bench unit: erased in 0.52 s, 28 KB
+written, every word as written, about 8 s with the push.  No loader,
+menu or resident offers it, and it is for one module of one block: a
+resident with the viewer in it is longer than that and goes by disc.
+

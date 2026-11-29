@@ -1,8 +1,8 @@
 /* aastock: code and constants execute in place in flash behind APFM
  * (LOAD, which `rnse staged` checks); variables, stacks and the heap
- * are in RAMSIZE bytes of RAM from RAM, claimed at stage 1 from the
+ * are in RAMSIZE bytes of RAM from RAM, claimed at stage 2 from the
  * boot ROM's pool as the stock modules claim theirs (main.c,
- * aa_stage1), the variables' first values copied there then. */
+ * claim), the variables' first values copied there then. */
 SECTIONS
 {
     . = LOAD;

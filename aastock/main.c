@@ -23,17 +23,28 @@ u32 rom_call(int number, u32 a, u32 b);             /* TRAPA #62: the boot ROM *
 void aa_jump(u32 first, u32 third, u32 stack) __attribute__((noreturn));
 extern const u8 _viewer[];
 
-/* One build of the stock software. */
+/* One build of the stock software: where it has what this program
+ * uses of it (aastock/find/find.py finds them in a build's OS module). */
 struct build {
     char os[8];     /* the OS module's version, at 0x80400206 */
     u32 printf;     /* its printf (rnse's Machine::known_printf) */
     u32 sd_read;    /* int (drive, sector, buffer, count): sectors of a card
                      * the stock software has started, through its own
                      * driver; drive 0 is the unit's slot 2.  0 = read */
+    u32 sd_lock, sd_unlock, sd;     /* the SD driver's lock, and its state (shim.c) */
+    u32 key_report, knob_report;    /* the faceplate driver's routines */
+    u32 table;                      /* their words in its table (start.S patches them) */
 };
 static const struct build builds[] = {
-    { "V57510AA", 0x8067b886, 0x80653598 },
+    /* V57510AA (aastock/find/find.py) */
+    { "V57510AA", 0x8067b886, 0x80653598, 0x80653b44, 0x80653b10, 0x8ead1118, 0x805fb0cc, 0x805fb148, 0x8054ea10 },
+    /* V5751050 (aastock/find/find.py): the same places */
+    { "V5751050", 0x8067b886, 0x80653598, 0x80653b44, 0x80653b10, 0x8ead1118, 0x805fb0cc, 0x805fb148, 0x8054ea10 },
 };
+/* start.S and shim.c have these as constants: every build above must
+ * have them where they are. */
+#define SAME(b) ((b)->sd_lock == 0x80653b44 && (b)->sd_unlock == 0x80653b10 && (b)->sd == 0x8ead1118 && (b)->key_report == 0x805fb0cc \
+                 && (b)->knob_report == 0x805fb148 && (b)->table == 0x8054ea10)
 #define OS_VERSION 0x80400206
 /* The faceplate's keys: bit numbers from bit 0 of the first byte, as
  * rnse's src/dev/panel.rs has them. */
@@ -53,7 +64,7 @@ extern u32 _data_load[], _data_start[], _data_end[], _bss_end[], _ram_end[];
 #define MARK 0x41415354     /* "AAST": the RAM is ours and set up */
 #define RUNS 0x41415255     /* "AARU": and the tick is hooked */
 
-u32 aa_mark, aa_sp, aa_stock_tick;
+u32 aa_mark, aa_sp, aa_stock_tick, pool_was;
 u8 aa_stack[8192];
 static const struct build *build;
 static u32 fired;
@@ -91,43 +102,45 @@ static const struct build *find_build(void)
         for (j = 0; j < 8 && REG8(OS_VERSION + j) == (u8)builds[i].os[j]; j++)
             ;
         if (j == 8)
-            return &builds[i];
+            return SAME(&builds[i]) ? &builds[i] : 0;
     }
     return 0;
 }
 
-/* Stage 1.  The stock modules claim their RAM here from the boot ROM's
- * pool 0 (service 4 says where it stands, 5 moves it; the OS's heap is
- * made later of what is left: rnse's docs/boot-rom.md and
- * docs/hardware-193.md, "Main software").  This program is linked for
- * the RAM the pool stands at when it is called; if it stands anywhere
- * else, or the stock software is a build this program does not know,
- * nothing is claimed, the mark is not set, and the later stages do
- * nothing: the unit is the stock unit. */
-int aa_stage1(void)
+/* The RAM, at stage 2 (aa_stage2).  The stock modules claim theirs
+ * there from the boot ROM's pool 0 (service 4 says where it stands, 5
+ * moves it; the OS's heap is made later of what is left: rnse's
+ * docs/boot-rom.md and docs/hardware-193.md, "Main software"), and this
+ * runs behind APFM's own functions of that stage.  The program is
+ * linked for RAM a little above where the pool then stands; if the pool
+ * stands above it or far below, or the stock software is a build this
+ * program does not know, nothing is claimed, the mark is not set, and
+ * nothing more is done: the unit is the stock unit.
+ *
+ * Measured on a bench 193 with aastock/diag.c (software 1050,
+ * 2026-11-28): a claim at stage 1 does not hold (the operating
+ * system's own pool header was in the claimed RAM afterwards), the
+ * pool at stage 2 stands at 0x0caf0fe8, a task described there runs,
+ * and the third stage is not called at all.  So there is no stage 1 or
+ * 3 here, and the tick is hooked by the task (hook_tick). */
+static int claim(void)
 {
     const struct build *b = find_build();
-    u32 at = rom_call(4, 0, 0), *from = _data_load, *to = _data_start;
+    u32 at, *from = _data_load, *to = _data_start;
     if (!b)
         return 0;
-    if (at > PHYS(_data_start) || PHYS(_data_start) - at >= 0x40) {
-        stock_printf_at(b->printf, "aastock: the pool stands at %08x, not at %08x: not started\n", at, PHYS(_data_start));
+    at = rom_call(4, 0, 0);
+    if (at > PHYS(_data_start) || PHYS(_data_start) - at >= 0x100000)
         return 0;
-    }
     rom_call(5, 0, PHYS(_ram_end));
     while (to < _data_end)
         *to++ = *from++;
     while (to < _bss_end)
         *to++ = 0;
     build = b;
+    pool_was = at;
     aa_mark = MARK;
-    return 0;
-}
-
-/* Whether stage 1 claimed the RAM. */
-static int started(void)
-{
-    return rom_call(4, 0, 0) >= PHYS(_ram_end) && aa_mark == MARK;
+    return 1;
 }
 
 /* The viewer's image behind this program: its length, then the image
@@ -316,14 +329,23 @@ static u32 be32(const u8 *p)
     return (u32)p[0] << 24 | p[1] << 16 | p[2] << 8 | p[3];
 }
 
+static void hook_tick(void);
+
 /* Our task among the stock software's.  Twice a second it asks the
  * bridge, through the stock driver, whether a phone is there. */
 static void task(void)
 {
     int (*sd_read)(int, int, void *, int) = (int (*)(int, int, void *, int))build->sd_read;
     u32 round = 0;
+    (void)sd_read;
+    hook_tick();
     for (;;) {
         os_call(OS_DELAY, 20, 0, 0);
+        if (aa_mark != RUNS) {
+            if (++round % 50 == 0)
+                hook_tick();        /* the table was not there yet: once a second */
+            continue;
+        }
         keys_task();
 #ifdef AA_BESIDE
         if (toggle) {
@@ -373,12 +395,14 @@ static void viewer_task(void)
 }
 #endif
 
-/* Stage 2. */
+/* Stage 2: the RAM, and the tasks' descriptions for the OS to start
+ * with its own.  (Nothing is said here: the stock software's printf is
+ * for when it runs; the task says it.) */
 int aa_stage2(void)
 {
     static struct os_task t;
     int r;
-    if (!started())
+    if (!claim())
         return 0;
     t.id = TASK_ID;
     t.entry = (u32)task;
@@ -405,20 +429,26 @@ int aa_stage2(void)
     return 0;
 }
 
-int aa_start(void)
+/* From the task, once the stock software runs: in front of its tick
+ * handler, with interrupts held off for the two instructions that
+ * takes.  Nothing is hooked while the table or the handler in it are
+ * not where and what the stock software's are known to be. */
+static void hook_tick(void)
 {
-    u32 *t;
-    if (!started())
-        return 0;
-    say("aastock: the task's description was answered %x\n", stage2_answer - 0x1000, 0);
+    u32 *t, sr;
+    if (aa_mark != MARK)
+        return;
     t = table();
-    if (!t || (t[0x400 >> 5] >> 24) != 0x80) {
+    if (!t || ((u32)t >> 24) != 0x8e || (t[0x400 >> 5] >> 24) != 0x80) {
         say("aastock: no tick handler to hook (table %08x)\n", (u32)t, 0);
-        return 0;
+        return;
     }
+    sr = sr_get();
+    sr_set(sr | 0xf0);
     aa_stock_tick = t[0x400 >> 5];
     t[0x400 >> 5] = (u32)aa_tick_entry;
     aa_mark = RUNS;
+    sr_set(sr);
+    say("aastock: the pool stood at %08x, the tasks' descriptions were answered %x\n", pool_was, stage2_answer - 0x1000);
     say("aastock: started (tick handler %08x, viewer %d bytes)\n", aa_stock_tick, (u32)_viewer[0] << 24 | _viewer[1] << 16 | _viewer[2] << 8 | _viewer[3]);
-    return 0;
 }

@@ -1,18 +1,18 @@
 ! aastock: Android Auto in the stock software of the 193, as a program
 ! behind its module APFM (rnse's docs/firmware-format.md, "A program
 ! behind a module"; `rnse staged` packs it).  The stock software calls
-! the three functions named here at the three stages of its start and
-! goes on as it would without them.
+! the function named here at the second stage of its start and goes on
+! as it would without it.
 
         .section .head, "ax"
         .ascii  "RNST"
         .long   _program
-        .long   _stage1
+        .long   0
         .long   aa_stage2
-        .long   aa_start
+        .long   0
 ! Words of the stock software to change (address, the word expected,
 ! the word to put); `rnse staged` refuses a disc on which one is not as
-! expected.  V575, OS V57510AA:
+! expected.  V575, OS V57510AA and V5751050 (main.c, builds):
         .long   2
         ! The faceplate driver's routines for a report of the keys and
         ! for one of the knobs, in its table of what to do with each
@@ -21,18 +21,11 @@
         .long   0x8054ea10, 0x805fb0cc, aa_key_report
         .long   0x8054ea14, 0x805fb148, aa_knob_report
 
-! Stage 1 (aa_stage1): the program claims its RAM as the stock modules
-! claim theirs, and its variables get their values.  Stage 2 (aa_stage2): the OS takes
-! its tasks' descriptions.  Stage 3 (aa_start): it has its tables and
-! has not started its tasks yet; the tick is hooked.
+! Only the second stage (aa_stage2: the RAM claimed, the tasks'
+! descriptions given to the OS); the first is too early for the RAM on
+! a real unit and the third is not called there (main.c).
         .text
         .align  2
-_stage1:
-        mov.l   1f, r0
-        jmp     @r0
-         nop
-        .align  2
-1:      .long   aa_stage1
 
 ! A service of the boot ROM: TRAPA #62 with its number in r0 (rnse's
 ! docs/boot-rom.md), as the stock modules call them.

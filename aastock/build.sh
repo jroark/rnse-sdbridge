@@ -11,7 +11,7 @@ set -e
 cd "$(dirname "$0")"
 CROSS=${CROSS:-sh4-linux-gnu-}
 LOAD=${LOAD:-0x80b06000}      # behind APFM of V575 0320: rnse's fw::staged_place
-RAM=${RAM:-0x8ca57020}        # where the boot ROM's pool stands when APFM's first stage is called (V575 0320): aa_stage1 checks
+RAM=${RAM:-0x8cb00000}        # above where the boot ROM's pool stands behind APFM's own claim at the second stage (0x0caf0fe8, read on a unit with 1050): main.c's claim checks
 RAMSIZE=${RAMSIZE:-0x600000}  # taken from what becomes the stock OS's heap
 viewer=${1:-${RNSE_SDK:-../../rnse-sdk}/out/aaviewer-193.bin}
 mkdir -p out
