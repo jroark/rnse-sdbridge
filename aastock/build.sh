@@ -59,7 +59,11 @@ if [ -n "$BESIDE" ]; then
     ${CROSS}objcopy --redefine-sym sdhi_start=kit_sdhi_start --redefine-sym sdhi_read=kit_sdhi_read \
         --redefine-sym sdhi_read_multi=kit_sdhi_read_multi --weaken "$here/out/kithw0.o" "$here/out/kithw.o"
     ${CROSS}objcopy --globalize-symbol=kit_sdhi_start --globalize-symbol=kit_sdhi_read --globalize-symbol=kit_sdhi_read_multi "$here/out/kithw.o"
-    more="$more out/kithw.o out/viewer.o out/shim.o $(ls "$objs"/h264bsd-*.o | tr '\n' ' ') $objs/common.o $objs/heap.o $objs/libgcc.o $objs/sd.o --wrap=heap_init"
+    # The kit's sound output under names of its own: shim.c lets it
+    # run only while the phone's sound has the amplifier.
+    ${CROSS}objcopy --redefine-sym pcm_start=kit_pcm_start --redefine-sym pcm_stop=kit_pcm_stop --redefine-sym pcm_stream=kit_pcm_stream \
+        --redefine-sym pcm_stream_block=kit_pcm_stream_block --redefine-sym pcm_stream_ready=kit_pcm_stream_ready "$objs/pcm.o" "$here/out/kitpcm.o"
+    more="$more out/kithw.o out/viewer.o out/shim.o $(ls "$objs"/h264bsd-*.o | tr '\n' ' ') $objs/common.o $objs/heap.o $objs/libgcc.o $objs/sd.o out/kitpcm.o --wrap=heap_init"
     RAMSIZE=${BESIDE_RAMSIZE:-0xa00000}   # the decoder's pictures and the two YCbCr buffers
     viewer=/nonexistent
 fi

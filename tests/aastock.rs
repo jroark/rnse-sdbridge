@@ -66,6 +66,12 @@ fn build() -> Option<Vec<u8>> {
 /// The bridge's card with a stream in it, from its host test program
 /// (as tests/aaviewer.rs makes it).
 fn card(stream: &std::path::Path) -> Option<Vec<u8>> {
+    card_with_sound(stream, 0)
+}
+
+/// The same with `ms` of the phone's sound in it (tests/host.c: a tone
+/// of 1 kHz, the left half as loud as the right), if not 0.
+fn card_with_sound(stream: &std::path::Path, ms: u32) -> Option<Vec<u8>> {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -78,7 +84,12 @@ fn card(stream: &std::path::Path) -> Option<Vec<u8>> {
         .arg(src.join("aastream.c")).output().ok()?;
     assert!(cc.status.success(), "{}", String::from_utf8_lossy(&cc.stderr));
     let image = dir.join("card.img");
-    assert!(std::process::Command::new(&tool).arg(&image).arg(stream).status().unwrap().success());
+    let mut run = std::process::Command::new(&tool);
+    run.arg(&image).arg(stream);
+    if ms > 0 {
+        run.arg(ms.to_string());
+    }
+    assert!(run.status().unwrap().success());
     let card = std::fs::read(&image).unwrap();
     std::fs::remove_dir_all(&dir).ok();
     Some(card)
@@ -320,6 +331,69 @@ fn aa_beside_stock_decodes() {
     assert_eq!(m.run(5_000 * ms), Stop::Budget, "{:?}", m.cpu.fault);
     assert!(m.render().2 != stock, "SETUP afterwards is the stock software's");
     assert!(!console(&m).contains("malloc error"), "{}", console(&m));
+}
+
+/// The phone's sound beside the stock software: out of the chip's
+/// sound interface as from the loader's viewer, with the amplifier
+/// asked for it through the stock software's own line to the radio
+/// processor while Android Auto is in front, and the stock software's
+/// source (the tuner) asked back when its screens are.
+#[test]
+fn the_phone_s_sound_beside_the_stock_software() {
+    use rnse::dev::radio::Radio;
+    let Some(image) = disc() else { return };
+    if !fw::load_variants(&image).unwrap().iter().any(|v| v.name == "V575" && v.module("OSM").is_some_and(|m| m.version == "V57510AA" || m.version == "V5751050")) {
+        return;
+    }
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let Some(program) = build_as(true) else { return };
+    let Some(card) = card_with_sound(&root.join("tests/data/margin.264"), 30_000) else { return };
+    let mut m = started(&image, &program, Some(card));
+    m.cpu.io.navi.as_mut().unwrap().sdhi.undetected[0] = true;
+    m.speaker = Some(Vec::new());
+    m.trace_serial = std::env::var_os("RNSE_AASTOCK_SERIAL").is_some();
+    let ms = m.cycles_per_ms();
+    // The stock software's start, on its tuner: the amplifier is left
+    // to it for that long, phone or not.
+    assert_eq!(m.run(12_000 * ms), Stop::Budget, "{:?}", m.cpu.fault);
+    assert_eq!(m.radio.source, 3, "the tuner while the stock software starts");
+    for _ in 0..700 {
+        if console(&m).contains("the phone's sound has the amplifier") {
+            break;
+        }
+        assert_eq!(m.run(100 * ms), Stop::Budget, "{:?}: {}", m.cpu.fault, console(&m));
+    }
+    assert_eq!(m.run(8_000 * ms), Stop::Budget, "{:?}", m.cpu.fault);
+    let text = console(&m);
+    assert!(text.contains("the phone's sound has the amplifier (it had source 3, volume 7)"), "{}", text);
+    assert!(!text.contains("the amplifier asked back"), "the stock software asked for its own source again: {}", text);
+    assert_eq!(m.radio.source, Radio::SOURCE_DECODER, "{}", text);
+    let heard = m.speaker.take().unwrap();
+    let right: Vec<i16> = heard.iter().skip(1).step_by(2).copied().collect();
+    // (Half a minute of tone from the bridge, of which the amplifier
+    // plays what comes once it has been asked, at the stock software's
+    // volume: quiet.)
+    let loudest = right.iter().map(|v| v.unsigned_abs()).max().unwrap_or(0);
+    assert!(loudest > 40, "no tone ({} samples, the loudest {}): {}", right.len(), loudest, text);
+    let from = right.iter().position(|v| v.unsigned_abs() > loudest / 2).unwrap();
+    let tone = &right[from..(from + 88_200).min(right.len())];
+    assert!(tone.len() >= 44_100, "only {} samples of the tone: {}", tone.len(), text);
+    // And the stock software's volume knob is the phone's too.
+    assert!(m.panel_knob("volume", 5));
+    assert_eq!(m.run(2_000 * ms), Stop::Budget, "{:?}", m.cpu.fault);
+    assert_eq!((m.radio.source, m.radio.volume), (Radio::SOURCE_DECODER, 12), "the knob's volume, the phone's sound still");
+    let pitches: Vec<u32> = tone.chunks(22_050).map(|c| 2 * c.windows(2).filter(|w| w[0] < 0 && w[1] >= 0).count() as u32).collect();
+    // (The card here gives the sound as fast as it is read, and what
+    // comes before the amplifier is the phone's is not played: the end
+    // of the tone is heard, of which one whole half second at least.)
+    assert!(pitches.iter().any(|p| p.abs_diff(1000) <= 8), "1 kHz for half a second: {:?}", pitches);
+    // The stock screens back: the tuner again.
+    press(&mut m, "MEDIA", 1_700);
+    assert_eq!(m.run(3_000 * ms), Stop::Budget, "{:?}", m.cpu.fault);
+    let text = console(&m);
+    assert!(text.contains("aastock: the amplifier back at source 3"), "{}", text);
+    assert_eq!(m.radio.source, 3, "{}", text);
+    assert!(!text.contains("malloc error"), "{}", text);
 }
 
 /// The SD host shared.  A card with an MP3 file in one slot is the

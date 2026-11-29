@@ -229,16 +229,170 @@ int car_wheel(void) { return 0; }
 u32 can_lost(void) { return 0; }
 void canload_init(void *buffer, u32 max) { (void)buffer; (void)max; }
 int canload_frame(u16 id, const u8 *data, int len) { (void)id; (void)data; (void)len; return 0; }
-int radio_source(int source, int volume) { (void)source; (void)volume; return -1; }
-int radio_volume(int volume) { (void)volume; return -1; }
 
-/* Sound: none yet. */
-int pcm_start(int dsp) { (void)dsp; return -1; }
-void pcm_stop(void) {}
-int pcm_stream(s16 *buf, u32 frames, u32 blocks) { (void)buf; (void)frames; (void)blocks; return -1; }
-s16 *pcm_stream_block(void) { return 0; }
-void pcm_stream_ready(void) {}
-u32 pcm_gaps;
+/* Sound.  The phone's goes out as it does from the loader's viewer,
+ * through the chip's serial sound interface and its DMA channel 3 (the
+ * kit's src/pcm.c, linked as it is: the stock software uses them only
+ * while it plays a file from a card itself).  What the amplifier
+ * plays is the radio processor's to say, and the line to it is the
+ * stock software's: the two messages the kit's radio_source sends (the
+ * source, 81 [08 source volume 0 0 0 0 01 03], and for the chip's
+ * sound the amplifier's input, 81 [0a 0d]; 81 [0a 02] for the tuner's)
+ * go through the stock software's own routine for a message on that
+ * line, STOCK_RADIO_SEND (line 0, the message from its command on with
+ * the length in two bytes, a time), which its own tasks call the same
+ * way.  The source and the volume as the stock software has them are
+ * the first two bytes at STOCK_AMP.  Both V575 10AA and 1050, found in
+ * the emulator (the stock software playing a file from a card);
+ * NOT YET HEARD ON A UNIT.
+ *
+ * The phone's sound has the amplifier while Android Auto is in front
+ * and the viewer has asked for it; the stock software's source is put
+ * back when its screens are (beside.c calls aa_sound).  It is left
+ * alone while the stock software plays from a card itself (source 4). */
+#define STOCK_RADIO_SEND ((int (*)(int, const u8 *, int))0x805fd6fc)
+#define STOCK_AMP ((volatile u8 *)0x8e9f08cc)
+#define STOCK_WANTS ((volatile u8 *)0x8e9f08c4)   /* the source it wants: 3 the tuner, 1 the CD, 4 a card's file */
+#define SOURCE_TUNER 3
+#define SOURCE_CHIP 4
+#define SOUND_AFTER_MS 15000
+static int sound_wanted, sound_ours;
+static u8 sound_was;
+
+static void amp(u8 source, u8 volume)
+{
+    static u8 f[12], r[5];
+    /* The stock software's own word for the source first: it looks at
+     * what the radio processor reports every four seconds and asks for
+     * its own again when that is another (in the emulator, whose
+     * stand-in reports what it was last asked for). */
+    STOCK_AMP[0] = source;
+    STOCK_WANTS[0] = source;
+    f[0] = 0x81; f[1] = 0; f[2] = 9;
+    f[3] = 0x08; f[4] = source; f[5] = volume; f[6] = f[7] = f[8] = f[9] = 0; f[10] = 0x01; f[11] = 0x03;
+    STOCK_RADIO_SEND(0, f, 100);
+    if (source == SOURCE_CHIP || source == SOURCE_TUNER) {
+        r[0] = 0x81; r[1] = 0; r[2] = 2;
+        r[3] = 0x0a; r[4] = source == SOURCE_CHIP ? 0x0d : 0x02;
+        aa_sleep(300);
+        STOCK_RADIO_SEND(0, r, 30);
+    }
+}
+
+void aa_sound(int on)
+{
+    u8 source = STOCK_AMP[0], volume = STOCK_AMP[1];
+    if (on && sound_wanted && !sound_ours) {
+        /* Not while the stock software starts: it asks for its own
+         * source and the tuner's input some six and eight seconds
+         * after the unit's start, whatever is there (aa_sound_task
+         * comes back to it). */
+        if (source == SOURCE_CHIP || aa_millis() < SOUND_AFTER_MS)
+            return;
+        sound_was = source;
+        sound_ours = 1;
+        amp(SOURCE_CHIP, volume);
+        say("aastock: the phone's sound has the amplifier (it had source %d, volume %d)\n", source, volume);
+    } else if (!on && sound_ours) {
+        sound_ours = 0;
+        amp(sound_was, volume);
+        say("aastock: the amplifier back at source %d\n", sound_was, 0);
+    }
+}
+
+/* From the task, every 20 ms.  The stock software asks the radio
+ * processor for its own source when it starts (some six seconds after
+ * the unit does: a phone that is there already has the amplifier by
+ * then) and whenever it sees fit; while Android Auto is in front and
+ * its sound has the amplifier, a source that is the stock software's
+ * again for a second is asked back. */
+void aa_sound_task(void)
+{
+    static u32 since;
+    if (sound_wanted && !sound_ours && beside_front() && aa_millis() >= SOUND_AFTER_MS)
+        aa_sound(1);
+    if (!sound_ours || !beside_front() || STOCK_AMP[0] == SOURCE_CHIP) {
+        since = 0;
+        return;
+    }
+    if (!since)
+        since = aa_millis() | 1;
+    if (aa_millis() - since < 1000)
+        return;
+    since = 0;
+    say("aastock: the amplifier asked back for the phone's sound (the stock software had asked for source %d)\n", STOCK_AMP[0], 0);
+    amp(SOURCE_CHIP, STOCK_AMP[1]);
+}
+
+/* From the viewer: its sound is running and wants the amplifier (or,
+ * another source, no longer).  The volume is the stock software's. */
+int radio_source(int source, int volume)
+{
+    (void)volume;
+    sound_wanted = source == SOURCE_CHIP;
+    aa_sound(sound_wanted && beside_front());
+    return 0;
+}
+
+int radio_volume(int volume) { (void)volume; return 0; }
+
+/* The sound interface itself is the stock software's whenever it plays
+ * a file from a card (with its own screens in front: the keys are its
+ * own then).  So the kit's routines for it (build.sh gives them the
+ * names kit_pcm_...) run only while the phone's sound has the
+ * amplifier: what the viewer starts is kept for then, and it is told
+ * "no block to fill" meanwhile, as when the output is stalled.  The
+ * change is made here, from the viewer's own task. */
+int kit_pcm_start(int dsp);
+void kit_pcm_stop(void);
+int kit_pcm_stream(s16 *buf, u32 frames, u32 blocks);
+s16 *kit_pcm_stream_block(void);
+void kit_pcm_stream_ready(void);
+static s16 *ring;
+static u32 ring_frames, ring_blocks;
+static int ring_dsp, ring_runs;
+
+int pcm_start(int dsp)
+{
+    ring_dsp = dsp;
+    return 0;
+}
+
+int pcm_stream(s16 *buf, u32 frames, u32 blocks)
+{
+    ring = buf;
+    ring_frames = frames;
+    ring_blocks = blocks;
+    return 0;
+}
+
+void pcm_stop(void)
+{
+    if (ring_runs)
+        kit_pcm_stop();
+    ring_runs = 0;
+    ring = 0;
+}
+
+s16 *pcm_stream_block(void)
+{
+    if (ring && sound_ours && !ring_runs) {
+        if (!kit_pcm_start(ring_dsp) && !kit_pcm_stream(ring, ring_frames, ring_blocks))
+            ring_runs = 1;
+        else
+            kit_pcm_stop();
+    } else if (ring_runs && !sound_ours) {
+        kit_pcm_stop();
+        ring_runs = 0;
+    }
+    return ring_runs ? kit_pcm_stream_block() : 0;
+}
+
+void pcm_stream_ready(void)
+{
+    if (ring_runs)
+        kit_pcm_stream_ready();
+}
 
 /* The decoder's memory: what is left of this program's RAM, whatever
  * the viewer asks for (ld --wrap=heap_init). */

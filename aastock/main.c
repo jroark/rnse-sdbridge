@@ -387,6 +387,16 @@ static void task(void)
             continue;
         }
         keys_task();
+#ifdef AA_SOURCE_PROBE              /* the emulator only: what the stock routine at AA_SOURCE_PROBE sends for each code */
+        {
+            static u32 n;
+            if (now_ms > 25000 && now_ms / 3000 != n) {
+                n = now_ms / 3000;
+                say("aastock: probe %d\n", n - 8, 0);
+                ((void (*)(int))AA_SOURCE_PROBE)((int)(n - 8));
+            }
+        }
+#endif
 #ifdef AA_BESIDE
         if (toggle) {
             toggle = 0;

@@ -16,6 +16,8 @@ int aa_key(int key);
 int aa_key_pressed(int key);
 int aa_knob_take(void);
 int aa_sd_read(int slot, u32 sector, void *buf, u32 count);
+void aa_sound_task(void);
+void aa_sound(int on);         /* shim.c: the amplifier to the phone's sound, or back */
 int aa_bridge_lost(u32 ms);   /* shim.c: the bridge gave sectors and has given none for so long; said once */
 
 #define BESIDE_STRIDE 832

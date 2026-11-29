@@ -143,6 +143,7 @@ void beside_task(void)
             beside_show(0);
         }
     }
+    aa_sound_task();
     if (gone) {
         gone = 0;
         picture = picture_seen = 0;
@@ -185,5 +186,6 @@ void beside_show(int on)
     front = on;
     if (!on)
         REG32(DPPR) = priority(REG32(DPPR), 0);
+    aa_sound(on);
     say(on ? "aastock: Android Auto in front (priority %08x)\n" : "aastock: the stock screens in front (priority %08x)\n", REG32(DPPR), 0);
 }
