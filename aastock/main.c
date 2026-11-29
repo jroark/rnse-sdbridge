@@ -22,6 +22,7 @@ int os_call(int number, u32 a, u32 b, u32 c);     /* TRAPA #32: the stock OS */
 u32 rom_call(int number, u32 a, u32 b);             /* TRAPA #62: the boot ROM */
 void aa_jump(u32 first, u32 third, u32 stack) __attribute__((noreturn));
 extern const u8 _viewer[];
+static u32 be32(const u8 *p);
 
 /* One build of the stock software: where it has what this program
  * uses of it (aastock/find/find.py finds them in a build's OS module). */
@@ -89,10 +90,19 @@ static u32 *table(void)
     return 0;
 }
 
+/* The black box's events (box.c, a build with BOX): 1 the task runs
+ * (value: the tasks' descriptions' answers), 2 the tick's hook is tried
+ * (the table), 3 it is in (the stock handler), 4 before the stock
+ * printf (the format), 5 behind it, 6 a report of the keys (its first
+ * four bytes; the first three), 7 one of the knobs, 8 the viewer's
+ * task behind its wait, 9 where the pool stood. */
 void say(const char *format, u32 a, u32 b)
 {
-    if (build)
+    if (build) {
+        box_event(4, (u32)format);
         stock_printf_at(build->printf, format, a, b);
+        box_event(5, (u32)format);
+    }
 }
 
 static const struct build *find_build(void)
@@ -188,9 +198,10 @@ static volatile u32 media_up_due, media_up_at;
 volatile int aa_knob;       /* the select knob's detents while Android Auto is in front */
 
 /* Every tick of the stock software (1 ms), before its own handler. */
-void aa_tick(void)
+void aa_tick(u32 *sp)
 {
     now_ms++;
+    box_tick(sp);
     if (fired)
         return;
 #ifdef AA_BESIDE
@@ -223,6 +234,11 @@ static void for_stock(u8 *keys)
 int aa_key_report(u8 *keys)
 {
     int i, tap = 0;
+#ifdef AA_BOX
+    static u32 said;
+    if (said < 3 && ++said)
+        box_event(6, be32(keys));
+#endif
     if (aa_mark != RUNS || fired)
         return STOCK_KEY_REPORT(keys);
     for (i = 0; i < 6; i++) {
@@ -252,6 +268,11 @@ int aa_key_report(u8 *keys)
 
 int aa_knob_report(u8 *knobs)
 {
+#ifdef AA_BOX
+    static u32 said;
+    if (said < 1 && ++said)
+        box_event(7, be32(knobs));
+#endif
     if (aa_mark == RUNS && !fired && beside_front()) {
         aa_knob += knobs[2] & 0x80 ? (knobs[2] & 0x7f) : -(int)(knobs[2] & 0x7f);
         knobs[2] = 0;
@@ -338,6 +359,8 @@ static void task(void)
     int (*sd_read)(int, int, void *, int) = (int (*)(int, int, void *, int))build->sd_read;
     u32 round = 0;
     (void)sd_read;
+    box_event(1, stage2_answer);
+    box_event(9, pool_was);
     hook_tick();
     for (;;) {
         os_call(OS_DELAY, 20, 0, 0);
@@ -389,6 +412,7 @@ static u8 viewer_stack[0x10000];
 static void viewer_task(void)
 {
     os_call(OS_DELAY, 3000, 0, 0);      /* the stock software's start first */
+    box_event(8, 0);
     viewer_main();
     for (;;)
         os_call(OS_DELAY, 1000, 0, 0);
@@ -439,6 +463,7 @@ static void hook_tick(void)
     if (aa_mark != MARK)
         return;
     t = table();
+    box_event(2, (u32)t);
     if (!t || ((u32)t >> 24) != 0x8e || (t[0x400 >> 5] >> 24) != 0x80) {
         say("aastock: no tick handler to hook (table %08x)\n", (u32)t, 0);
         return;
@@ -449,6 +474,8 @@ static void hook_tick(void)
     t[0x400 >> 5] = (u32)aa_tick_entry;
     aa_mark = RUNS;
     sr_set(sr);
+    box_hook(t);
+    box_event(3, aa_stock_tick);
     say("aastock: the pool stood at %08x, the tasks' descriptions were answered %x\n", pool_was, stage2_answer - 0x1000);
     say("aastock: started (tick handler %08x, viewer %d bytes)\n", aa_stock_tick, (u32)_viewer[0] << 24 | _viewer[1] << 16 | _viewer[2] << 8 | _viewer[3]);
 }

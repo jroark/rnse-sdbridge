@@ -57,6 +57,12 @@ if [ -n "$BESIDE" ]; then
     RAMSIZE=${BESIDE_RAMSIZE:-0x800000}
     viewer=/nonexistent
 fi
+if [ -n "$BOX" ]; then
+    # The black box (box.c): what happens, said on CAN.
+    cflags="$cflags -DAA_BOX"
+    ${CROSS}gcc $cflags -c -o out/box.o box.c
+    more="$more out/box.o"
+fi
 ${CROSS}gcc $cflags -c -o out/start.o start.S
 ${CROSS}gcc $cflags -c -o out/main.o main.c
 ${CROSS}gcc $cflags -c -o out/beside.o beside.c

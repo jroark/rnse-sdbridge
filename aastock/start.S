@@ -18,8 +18,33 @@
         ! for one of the knobs, in its table of what to do with each
         ! kind of message: aa_key_report and aa_knob_report, which call
         ! them (main.c).
-        .long   0x8054ea10, 0x805fb0cc, aa_key_report
-        .long   0x8054ea14, 0x805fb148, aa_knob_report
+        ! (Through aa_key_pin and aa_knob_pin below, which are at the
+        ! same two addresses in every build: a build can take another's
+        ! place behind APFM with these words as they are.)
+        .long   0x8054ea10, 0x805fb0cc, aa_key_pin
+        .long   0x8054ea14, 0x805fb148, aa_knob_pin
+
+! The two routines the stock software's table names, at addresses of
+! their own (link.ld: 0x3ec and 0x4ec from the program's start, where
+! the first build put on a unit had the routines themselves).
+        .section .pin_key, "ax"
+        .global aa_key_pin
+        .align  2
+aa_key_pin:
+        mov.l   1f, r0
+        jmp     @r0
+         nop
+        .align  2
+1:      .long   aa_key_report
+        .section .pin_knob, "ax"
+        .global aa_knob_pin
+        .align  2
+aa_knob_pin:
+        mov.l   1f, r0
+        jmp     @r0
+         nop
+        .align  2
+1:      .long   aa_knob_report
 
 ! Only the second stage (aa_stage2: the RAM claimed, the tasks'
 ! descriptions given to the OS); the first is too early for the RAM on
@@ -91,9 +116,10 @@ aa_tick_entry:
         sts.l   pr, @-r15
         sts.l   mach, @-r15
         sts.l   macl, @-r15
+        mov.l   1f, r4
         mov.l   3f, r0
         jsr     @r0
-         nop
+         mov.l  @r4, r4                 ! the interrupted program's stack, for the black box
         lds.l   @r15+, macl
         lds.l   @r15+, mach
         lds.l   @r15+, pr
@@ -115,6 +141,38 @@ aa_tick_entry:
 2:      .long   aa_stack + 8192
 3:      .long   aa_tick
 4:      .long   aa_stock_tick
+
+#ifdef AA_BOX
+! In front of a stock handler for an exception (box.c): the processor
+! has come through the stock entry at VBR + 0x100, which has used r0
+! and r1 of the other bank and nothing else.  box_exception says what
+! happened and gives the stock handler, which is then entered as it
+! would have been.
+        .global box_exc_entry
+        .align  2
+box_exc_entry:
+        mov.l   1f, r0
+        mov.l   r15, @r0
+        mov     r15, r5
+        mov.l   2f, r15
+        sts.l   pr, @-r15
+        sts.l   mach, @-r15
+        sts.l   macl, @-r15
+        mov.l   3f, r0
+        jsr     @r0
+         sts    pr, r4
+        lds.l   @r15+, macl
+        lds.l   @r15+, mach
+        lds.l   @r15+, pr
+        mov.l   1f, r1
+        mov.l   @r1, r15
+        jmp     @r0
+         nop
+        .align  2
+1:      .long   box_sp
+2:      .long   box_stack + 2048
+3:      .long   box_exception
+#endif
 
         .global vbr_get
 vbr_get:

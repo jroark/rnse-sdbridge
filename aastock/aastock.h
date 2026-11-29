@@ -25,3 +25,14 @@ void beside_tick(void);
 int beside_front(void);
 void beside_show(int on);
 void beside_task(void);
+
+/* box.c (a build with BOX): nothing without it. */
+#ifdef AA_BOX
+void box_tick(u32 *sp);
+void box_event(u8 code, u32 value);
+void box_hook(u32 *table);
+#else
+#define box_tick(sp) ((void)(sp))
+#define box_event(code, value) ((void)0)
+#define box_hook(table) ((void)0)
+#endif

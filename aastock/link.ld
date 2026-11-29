@@ -7,7 +7,9 @@ SECTIONS
 {
     . = LOAD;
     _program = .;
-    .text : { KEEP(*(.head)) *(.text*) *(.rodata*) . = ALIGN(4); }
+    /* aa_key_pin and aa_knob_pin (start.S) at their addresses, with
+     * start.S's own code before them and everything else behind. */
+    .text : { KEEP(*(.head)) *start.o(.text*) . = 0x3ec; KEEP(*(.pin_key)) . = 0x4ec; KEEP(*(.pin_knob)) *(.text*) *(.rodata*) . = ALIGN(4); }
     _data_load = .;
     /* (A word of its own, so that the section is there, and the
      * variables behind it in RAM, whatever the program has.) */
