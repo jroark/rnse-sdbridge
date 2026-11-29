@@ -193,13 +193,16 @@ static void line(const char *text)
  *   0xdc n  which builds these are (once, at the start): 0 value this
  *           viewer's commit (its first 7 hex digits), second its build
  *           flags (AA_FLAGS_BITS: 1 log, 2 light, 4 camera, 8 key-out,
- *           0x10 YUV, 0x20 its probe, 0x40 store queues, 0x80 the bench)
+ *           0x10 YUV, 0x20 its probe, 0x40 store queues, 0x80 the bench,
+ *           0x100 the loop filter skipped when behind, 0x200 -O2/-O3)
  *           and 0x8000 when built from changes not
  *           committed; 1 value the kit's commit, second 0x8000 likewise;
  *           2 value the bridge's commit, from its state sector (0: an
  *           older bridge), second 0x8000 likewise
  *   0xde 0  every 2 s, the faceplate: value its serial port's overruns
  *           so far (each cleared by the kit), second 1 while it is online
+ *   0xde 1  every 2 s with -DAA_SKIP_FILTER=n: value the pictures decoded
+ *           without the loop filter so far, second n
  *   0xda 0  once, before the viewer restarts into the stock software
  *           because the key is out (key_off_check): value the seconds
  *           it waited, second car_ignition's last */
@@ -228,7 +231,8 @@ static void line(const char *text)
 #define AA_FLAGS_TEXT ""
 #endif
 #define AA_FLAGS_BITS ((AA_LOG_BIT) | (AA_LIGHT_BIT) | (AA_CAMERA_BIT) | (AA_KEYOFF_S ? 8 : 0) | (AA_YUV_BITS))
-/* 0x10 -DAA_YUV, 0x20 -DAA_YUV_PROBE, 0x40 -DAA_YUV_SQ, 0x80 -DAA_BENCH. */
+/* 0x10 -DAA_YUV, 0x20 -DAA_YUV_PROBE, 0x40 -DAA_YUV_SQ, 0x80 -DAA_BENCH,
+ * 0x100 -DAA_SKIP_FILTER, 0x200 optimised for speed (not -Os). */
 #ifdef AA_YUV
 #define AA_YUV_B1 0x10
 #else
@@ -249,7 +253,17 @@ static void line(const char *text)
 #else
 #define AA_YUV_B4 0
 #endif
-#define AA_YUV_BITS (AA_YUV_B1 | AA_YUV_B2 | AA_YUV_B3 | AA_YUV_B4)
+#ifdef AA_SKIP_FILTER
+#define AA_YUV_B5 0x100
+#else
+#define AA_YUV_B5 0
+#endif
+#ifdef __OPTIMIZE_SIZE__
+#define AA_YUV_B6 0
+#else
+#define AA_YUV_B6 0x200
+#endif
+#define AA_YUV_BITS (AA_YUV_B1 | AA_YUV_B2 | AA_YUV_B3 | AA_YUV_B4 | AA_YUV_B5 | AA_YUV_B6)
 #ifdef AA_LOG
 #define AA_LOG_BIT 1
 #else
@@ -2140,6 +2154,11 @@ static void bench(void)
         return;
     }
     line("BENCH: DECODING BENCH.264");
+#ifdef AA_SKIP_FILTER
+    /* (With the option, the bench without the loop filter at all: the
+     * most it can save.) */
+    h264bsdSkipFilter = 1;
+#endif
     frames = 0;
     decode_us = show_us = 0;
     t = millis();
@@ -2170,6 +2189,7 @@ static void bench(void)
     say(0xdf, 1, decode_us / f / 100, show_us / f / 100);
     pause(8000);
     free(buf);
+    h264bsdSkipFilter = 0;
     h264bsdShutdown(dec);
     h264bsdInit(dec, 1);
     frames = 0;
@@ -2239,6 +2259,14 @@ static void decode_done(void)
                 pictures++;
                 decoded_at = millis();
             }
+#ifdef AA_SKIP_FILTER
+            /* Behind (AA_SKIP_FILTER or more pictures waiting after this
+             * one): this one without the loop filter, some 11 % of the
+             * decoding (tests/profile.rs), its blocks' edges left as
+             * they are in it and what is made of it until the next key
+             * frame; with the filter again once caught up. */
+            h264bsdSkipFilter = done[0].type == AALINK_PICTURE && ndone - 1 >= AA_SKIP_FILTER;
+#endif
             /* Shown only when no newer picture is waiting: every one has
              * to be decoded (the next is made of it), but showing one
              * that is replaced at once is 40 ms for nothing. */
@@ -2358,6 +2386,9 @@ static void report(void)
     /* The faceplate's line: overruns cleared (the kit's panel_getc),
      * and whether the controller is up. */
     say(0xde, 0, panel_overruns, (u32)panel_online());
+#ifdef AA_SKIP_FILTER
+    say(0xde, 1, h264bsdFilterSkipped, AA_SKIP_FILTER);
+#endif
     report_log(dt, last_frames, last_bytes);
     last_frames = frames;
     last_bytes = bytes_in;

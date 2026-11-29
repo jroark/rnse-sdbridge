@@ -62,6 +62,11 @@ u32 (*h264bsdTimer)(void);
 u32 h264bsdFilterTime;
 /* RNS-E SDK: h264bsd_util.h. */
 void (*h264bsdIdle)(void);
+/* RNS-E SDK: when set, the picture now decoded is not deblocked (no
+ * longer the standard's picture: what follows it is made of it as it
+ * is, until the next key frame), counted in h264bsdFilterSkipped.  For a
+ * decoder too slow for its stream (aaviewer, -DAA_SKIP_FILTER). */
+u32 h264bsdSkipFilter, h264bsdFilterSkipped;
 
 /*------------------------------------------------------------------------------
     2. External compiler flags
@@ -479,7 +484,9 @@ u32 h264bsdDecode(storage_t *pStorage, u8 *byteStrm, u32 len, u32 picId,
 
     if (picReady)
     {
-        if (h264bsdTimer)
+        if (h264bsdSkipFilter)
+            h264bsdFilterSkipped++;
+        else if (h264bsdTimer)
         {
             u32 t = h264bsdTimer();
             h264bsdFilterPicture(pStorage->currImage, pStorage->mb);
