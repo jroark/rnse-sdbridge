@@ -528,3 +528,116 @@ fn android_auto_viewer_from_its_own_disc_on_the_193() {
     }
     assert_eq!(records(&mut m, 0xda, 0), vec![10], "no hand-back with the key out");
 }
+
+/// aastock/apfmwrite (asked for, for a bench 193): pushed to the SD
+/// loader, it writes the module APFM it carries to the flash in the
+/// place of the one that is there, and nothing else: every byte outside
+/// the module's erase block is as before, the block is the new module
+/// and 0xff behind it, and the stock software then starts with the new
+/// module's program (aastock/diag.c answers on CAN).  With something
+/// behind the module in its block it writes nothing at all.
+#[test]
+fn apfm_written_over_can_and_nothing_else() {
+    use rnse::board::Model;
+    use rnse::dev::hcan::Frame;
+    let Some(stock) = disc() else { return };
+    let here = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let variants = fw::load_variants(&stock).unwrap();
+    let Some(v) = variants.iter().find(|v| v.name == "V575") else { return };
+    // What is there: a program behind APFM that does nothing.
+    let (load, at) = fw::staged_place(&v.module("APFM").unwrap().data).unwrap();
+    let place = load + at as u32;
+    let mut nothing = b"RNST".to_vec();
+    nothing.extend_from_slice(&place.to_be_bytes());
+    for _ in 0..3 {
+        nothing.extend_from_slice(&(place + 0x18).to_be_bytes());
+    }
+    nothing.extend_from_slice(&0u32.to_be_bytes());
+    nothing.extend_from_slice(&[0x00, 0x0b, 0x00, 0x09]);
+    let old = fw::staged_disc(&stock, "V575", &nothing).unwrap();
+    // What is to be there: the diagnostic resident.
+    let built = std::process::Command::new("sh").arg(here.join("aastock/build.sh")).env("DIAG", "1").output().unwrap();
+    if !built.status.success() {
+        return;
+    }
+    let diag = std::fs::read(here.join("aastock/out/aadiag.bin")).unwrap();
+    let new = fw::staged_disc(&stock, "V575", &diag).unwrap();
+    let module = {
+        let nv = fw::load_variants(&new).unwrap();
+        let m = nv.iter().find(|v| v.name == "V575").unwrap().module("APFM").unwrap().clone();
+        m.data[..m.size as usize].to_vec()
+    };
+    let file = std::env::temp_dir().join(format!("apfmwrite-{}-APFM.BIN", std::process::id()));
+    std::fs::write(&file, &module).unwrap();
+    let built = std::process::Command::new("sh").arg(here.join("aastock/apfmwrite/build.sh")).arg(&file).env("RNSE_SDK", kit()).output().unwrap();
+    std::fs::remove_file(&file).ok();
+    assert!(built.status.success(), "aastock/apfmwrite/build.sh: {}", String::from_utf8_lossy(&built.stderr));
+    let writer = std::fs::read(here.join("aastock/out/apfmwrite-193.bin")).unwrap();
+
+    const BLOCK: usize = 0x00b0_0000;
+    const SIZE: usize = 0x2_0000;
+    for spoiled in [true, false] {
+        let card = rnse::fat::card("W", &[rnse::fat::Entry::file("RNSE.BIN", writer.clone())], None).unwrap();
+        let Some((mut m, name, _)) = started_by_stock_software(&old, Model::Rnse193, "sdload193") else { return };
+        let ms = m.cycles_per_ms();
+        if spoiled {
+            m.board.flash[BLOCK + 0x1_8000] = 0x5a;
+        }
+        let before = m.board.flash.clone();
+        let erased = m.board.flash_ctl.erased_sectors;
+        assert!(m.insert_card(0, rnse::dev::sdhi::Card::from_bytes(card).unwrap()));
+        for _ in 0..40 {
+            if m.can().tx.iter().any(|f| f.id == 0x7f8 && f.data[0] == 0x76 && f.data[1] >= 1) {
+                break;
+            }
+            assert_eq!(m.run(500 * ms), Stop::Budget, "{}: {:?}", name, m.cpu.fault);
+        }
+        assert!(m.panel_key("SELECT", true));
+        let mut waited = 0;
+        while !m.can().tx.iter().any(|f| f.id == 0x7f8 && f.data[0] == 0xff && f.data[1] == 0xff) {
+            match m.run(500 * ms) {
+                Stop::Budget => {}
+                Stop::Fault if m.cpu.fault.as_deref() == Some("reset requested") => {}
+                Stop::Fault if m.cpu.fault.as_deref().is_some_and(|f| f.contains("stopped itself")) => break,
+                other => panic!("{}: {:?} {:?}", name, other, m.cpu.fault),
+            }
+            waited += 1;
+            assert!(waited < 240, "{}: no end: {:?}", name, m.cpu.fault);
+        }
+        let rec = |m: &mut Machine, test: u8, item: u8| m.can().tx.iter()
+            .find(|f| f.id == 0x7f8 && f.data[0] == test && f.data[1] == item)
+            .map(|f| (u32::from_be_bytes([f.data[2], f.data[3], f.data[4], f.data[5]]), u16::from_be_bytes([f.data[6], f.data[7]])));
+        let flash = m.board.flash.clone();
+        if spoiled {
+            assert_eq!(rec(&mut m, 0xc1, 4).map(|r| r.0), Some((BLOCK + 0x1_8000) as u32), "the block is not erased behind the module: refused");
+            assert!(rec(&mut m, 0xc2, 0).is_none() && flash == before, "something was written all the same");
+            continue;
+        }
+        assert!(m.can().tx.iter().all(|f| !(f.id == 0x7f8 && f.data[0] == 0xc1)), "a check failed");
+        assert_eq!(rec(&mut m, 0xc2, 1).map(|r| r.1), Some(0), "the block erased");
+        assert_eq!(rec(&mut m, 0xc4, 0), Some((0, 0)), "every word reads as written");
+        assert_eq!(rec(&mut m, 0xc5, 0).map(|r| r.1), Some(1), "the module's sum is its header's");
+        assert!(flash[..BLOCK] == before[..BLOCK] && flash[BLOCK + SIZE..] == before[BLOCK + SIZE..], "the flash outside the module's block has changed");
+        assert!(flash[BLOCK..BLOCK + module.len()] == module[..] && flash[BLOCK + module.len()..BLOCK + SIZE].iter().all(|&b| b == 0xff), "the block is not the new module");
+        assert_eq!(m.board.flash_ctl.erased_sectors - erased, 1, "one block erased, and no other");
+
+        // And the stock software with it: the resident answers.
+        let index = fw::IndexInfo::from_disc(&stock, "V575").unwrap();
+        let mut m = Machine::for_model(Model::Rnse193);
+        m.echo_console = false;
+        m.scramble_ram();
+        m.cache_model();
+        m.install_boot_stub("V575");
+        m.board.flash = flash;
+        m.radio.version.copy_from_slice(index.audver.as_bytes());
+        m.set_ignition(true);
+        m.start_os(v).unwrap();
+        let ms = m.cycles_per_ms();
+        assert_eq!(m.run(30_000 * ms), Stop::Budget, "{:?}", m.cpu.fault);
+        m.can().tx.retain(|f| f.id != 0x7f3);
+        m.can_frame(Frame::new(0x7f2, &[1, 5, 0, 0, 0, 0, 0, 0]));
+        assert_eq!(m.run(1_000 * ms), Stop::Budget, "{:?}", m.cpu.fault);
+        let answer = m.can().tx.iter().find(|f| f.id == 0x7f3 && f.data[0] == 1).map(|f| f.data);
+        assert!(answer.is_some_and(|a| a[1] == 0 && a[5] >= 4), "the resident's answer: {:02x?}", answer);
+    }
+}
