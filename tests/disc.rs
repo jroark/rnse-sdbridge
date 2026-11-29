@@ -560,7 +560,14 @@ fn apfm_written_over_can_and_nothing_else() {
     if !built.status.success() {
         return;
     }
-    let diag = std::fs::read(here.join("aastock/out/aadiag.bin")).unwrap();
+    let short = std::fs::read(here.join("aastock/out/aadiag.bin")).unwrap();
+    // Once as it is (one block), once with 140 KiB behind it that
+    // nothing reads (two blocks).
+    for long in [false, true] {
+    let mut diag = short.clone();
+    if long {
+        diag.extend((0..140 * 1024u32).map(|i| (i * 7 + 1) as u8));
+    }
     let new = fw::staged_disc(&stock, "V575", &diag).unwrap();
     let module = {
         let nv = fw::load_variants(&new).unwrap();
@@ -575,8 +582,11 @@ fn apfm_written_over_can_and_nothing_else() {
     let writer = std::fs::read(here.join("aastock/out/apfmwrite-193.bin")).unwrap();
 
     const BLOCK: usize = 0x00b0_0000;
-    const SIZE: usize = 0x2_0000;
-    for spoiled in [true, false] {
+    let blocks = module.len().div_ceil(0x2_0000);
+    assert_eq!(blocks, if long { 2 } else { 1 });
+    #[allow(non_snake_case)]
+    let SIZE: usize = blocks * 0x2_0000;
+    for spoiled in if long { vec![false] } else { vec![true, false] } {
         let card = rnse::fat::card("W", &[rnse::fat::Entry::file("RNSE.BIN", writer.clone())], None).unwrap();
         let Some((mut m, name, _)) = started_by_stock_software(&old, Model::Rnse193, "sdload193") else { return };
         let ms = m.cycles_per_ms();
@@ -619,7 +629,7 @@ fn apfm_written_over_can_and_nothing_else() {
         assert_eq!(rec(&mut m, 0xc5, 0).map(|r| r.1), Some(1), "the module's sum is its header's");
         assert!(flash[..BLOCK] == before[..BLOCK] && flash[BLOCK + SIZE..] == before[BLOCK + SIZE..], "the flash outside the module's block has changed");
         assert!(flash[BLOCK..BLOCK + module.len()] == module[..] && flash[BLOCK + module.len()..BLOCK + SIZE].iter().all(|&b| b == 0xff), "the block is not the new module");
-        assert_eq!(m.board.flash_ctl.erased_sectors - erased, 1, "one block erased, and no other");
+        assert_eq!(m.board.flash_ctl.erased_sectors - erased, blocks as u64, "the module's blocks erased, and no other");
 
         // And the stock software with it: the resident answers.
         let index = fw::IndexInfo::from_disc(&stock, "V575").unwrap();
@@ -639,5 +649,6 @@ fn apfm_written_over_can_and_nothing_else() {
         assert_eq!(m.run(1_000 * ms), Stop::Budget, "{:?}", m.cpu.fault);
         let answer = m.can().tx.iter().find(|f| f.id == 0x7f3 && f.data[0] == 1).map(|f| f.data);
         assert!(answer.is_some_and(|a| a[1] == 0 && a[5] >= 4), "the resident's answer: {:02x?}", answer);
+    }
     }
 }
