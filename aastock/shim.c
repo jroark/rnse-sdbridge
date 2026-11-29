@@ -367,8 +367,25 @@ void sr_set(u32 sr);
  * not made to be interrupted by themselves. */
 void aa_sound_tick(void)
 {
-    if (ring_runs)
-        (void)kit_pcm_stream_block();
+    /* For the black box (event 17, every two seconds while the sound
+     * runs): the milliseconds of them in which the channel stood still
+     * (its status' bit 0 clear: nothing to play, a gap that is heard)
+     * in the value's upper half, and those in which it had no block
+     * behind the one it played (bit 1 clear) in the lower. */
+    static u32 n, stood, bare;
+    u32 status;
+    if (!ring_runs)
+        return;
+    (void)kit_pcm_stream_block();
+    status = REG32(0xff8011b4);
+    if (!(status & 1))
+        stood++;
+    else if (!(status & 2))
+        bare++;
+    if (++n >= 2000) {
+        box_event(17, stood << 16 | (bare & 0xffff));
+        n = stood = bare = 0;
+    }
 }
 
 int pcm_start(int dsp)
