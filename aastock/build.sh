@@ -25,7 +25,7 @@ if [ -n "$DIAG" ]; then
     RAM=${DIAG_RAM:-0x8cb00000}
     ${CROSS}gcc $cflags -c -o out/diag_start.o diag_start.S
     ${CROSS}gcc $cflags -c -o out/diag.o diag.c
-    ${CROSS}ld -EB --no-warn-rwx-segments --gc-sections -T link.ld --defsym LOAD=$LOAD --defsym RAM=$RAM --defsym RAMSIZE=$RAMSIZE -o out/aadiag.elf out/diag_start.o out/diag.o
+    ${CROSS}ld -EB --no-warn-rwx-segments --gc-sections -T diag.ld --defsym LOAD=$LOAD --defsym RAM=$RAM --defsym RAMSIZE=$RAMSIZE -o out/aadiag.elf out/diag_start.o out/diag.o
     ${CROSS}objcopy -O binary out/aadiag.elf out/aadiag.bin
     echo "out/aadiag.bin: $(wc -c < out/aadiag.bin | tr -d ' ') bytes"
     exit 0

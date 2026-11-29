@@ -79,6 +79,8 @@ void screen_blit(int x, int y, int w, int h, const u8 *pixels, int pitch)
 void panel_init(void) {}
 void panel_attach(void) {}
 void panel_service(void) {}
+u32 panel_overruns;          /* the stock software's port: none of ours */
+int panel_online(void) { return 1; }
 int panel_key(int key) { return aa_key(key); }
 int panel_pressed(int key) { return aa_key_pressed(key); }
 int panel_knob(int knob) { return knob == KNOB_SELECT ? aa_knob_take() : 0; }
