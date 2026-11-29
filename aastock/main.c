@@ -226,6 +226,7 @@ void aa_tick(u32 *sp)
         return;
 #ifdef AA_BESIDE
     beside_tick();
+    aa_sound_tick();
 #endif
     if (media_down && !media_long && now_ms - media_since >= HOLD_MS) {
         media_long = 1;

@@ -352,6 +352,24 @@ static s16 *ring;
 static u32 ring_frames, ring_blocks;
 static int ring_dsp, ring_runs;
 static s16 *ring_block;
+u32 sr_get(void);
+void sr_set(u32 sr);
+
+/* The channel plays two blocks at most by itself, 46 ms each, and the
+ * kit's routines put the next behind them only when they are called:
+ * "at least once a block" (sdk/src/pcm.c).  The viewer calls them
+ * between pictures, and a picture can take longer than that to decode,
+ * the more so with the stock software's tasks before it: on a bench 193
+ * the phone's sound stuttered (2026-11-29).  So they are also called
+ * from the tick, every millisecond, and the ring's quarter of a second
+ * is then what the viewer may be late by; the calls from the viewer's
+ * task are made with interrupts held off, since the kit's routines are
+ * not made to be interrupted by themselves. */
+void aa_sound_tick(void)
+{
+    if (ring_runs)
+        (void)kit_pcm_stream_block();
+}
 
 int pcm_start(int dsp)
 {
@@ -369,24 +387,29 @@ int pcm_stream(s16 *buf, u32 frames, u32 blocks)
 
 void pcm_stop(void)
 {
-    if (ring_runs)
+    int ran = ring_runs;
+    ring_runs = 0;                  /* the tick's calls first */
+    if (ran)
         kit_pcm_stop();
-    ring_runs = 0;
     ring = 0;
 }
 
 s16 *pcm_stream_block(void)
 {
+    u32 sr;
     if (ring && sound_ours && !ring_runs) {
         if (!kit_pcm_start(ring_dsp) && !kit_pcm_stream(ring, ring_frames, ring_blocks))
             ring_runs = 1;
         else
             kit_pcm_stop();
     } else if (ring_runs && !sound_ours) {
+        ring_runs = 0;              /* the tick's calls first */
         kit_pcm_stop();
-        ring_runs = 0;
     }
+    sr = sr_get();
+    sr_set(sr | 0xf0);
     ring_block = ring_runs ? kit_pcm_stream_block() : 0;
+    sr_set(sr);
     return ring_block;
 }
 
@@ -403,7 +426,12 @@ void pcm_stream_ready(void)
         for (; line < end; line += 32)
             __asm__ volatile("ocbwb @%0" : : "r"(line));
     }
-    kit_pcm_stream_ready();
+    {
+        u32 sr = sr_get();
+        sr_set(sr | 0xf0);
+        kit_pcm_stream_ready();
+        sr_set(sr);
+    }
 }
 
 /* The decoder's memory: what is left of this program's RAM, whatever
