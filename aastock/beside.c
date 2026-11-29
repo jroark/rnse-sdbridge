@@ -89,6 +89,17 @@ void beside_tick(void)
         put_back++;                 /* for the black box (beside_task says it) */
         put_back_from = v;
     }
+    /* And our plane as it is to be.  On a bench 193 the stock software
+     * set every plane's registers anew, ours to nothing, and the order
+     * with them, every five seconds or so while Android Auto was in
+     * front (2026-11-29): with the plane put right only by the task,
+     * 20 ms later, its own screens showed for a frame now and then. */
+    v = yuv_at;
+    if (REG32(PLANE(OURS) + 0x00) != (v ? yuv_mode : MODE) && v == yuv_at) {
+        set_again_mode = REG32(PLANE(OURS) + 0x00);
+        set_again++;
+        plane_setup();
+    }
 }
 
 /* From the viewer: its picture is in the buffer at `at` (physical),
