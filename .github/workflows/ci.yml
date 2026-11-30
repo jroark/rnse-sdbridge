@@ -25,10 +25,11 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: jroark/rnse-sdk
-          # The kit's main of 2026-11-22, v0.4.0's contents (sound, the
-          # radio processor and CAN on the 193, the clock at the
-          # world's pace, smaller builds); the tag is not cut yet.
-          ref: 00145aa7a353e5b7f71ef1beff5e2a0a324e29f8
+          # The kit's branch aa-stock (rnse-sdk's pull request #17: the
+          # faceplate port's overruns and the car's lighting, which the
+          # viewer uses, on main's sound, radio processor and CAN for
+          # the 193); main's commit once that is merged.
+          ref: b0159985f0ac96ccee2428a7ec324341784d6451
           path: rnse-sdk
       - name: SH-4 cross compiler
         run: sudo apt-get update && sudo apt-get install -y gcc-sh4-linux-gnu binutils-sh4-linux-gnu

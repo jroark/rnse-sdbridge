@@ -15,7 +15,7 @@ license = "MIT"
 publish = false
 
 [dev-dependencies]
-rnse = { git = "https://github.com/jroark/rnse", rev = "0735724f7963e1871b801efcbce6dfb38a72b9bb" }
+rnse = { git = "https://github.com/jroark/rnse", rev = "0ee94886ecd422da8cf6394782fcae55ba086192" }
 
 [profile.release]
 opt-level = 3

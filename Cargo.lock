@@ -5,7 +5,7 @@ version = 4
 [[package]]
 name = "rnse"
 version = "0.1.0"
-source = "git+https://github.com/jroark/rnse?rev=0735724f7963e1871b801efcbce6dfb38a72b9bb#0735724f7963e1871b801efcbce6dfb38a72b9bb"
+source = "git+https://github.com/jroark/rnse?rev=0ee94886ecd422da8cf6394782fcae55ba086192#0ee94886ecd422da8cf6394782fcae55ba086192"
 
 [[package]]
 name = "rnse-sdbridge"
