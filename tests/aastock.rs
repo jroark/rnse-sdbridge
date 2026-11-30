@@ -386,6 +386,21 @@ fn the_phone_s_sound_beside_the_stock_software() {
     let from = right.iter().position(|v| v.unsigned_abs() > loudest / 2).unwrap();
     let tone = &right[from..(from + 88_200).min(right.len())];
     assert!(tone.len() >= 44_100, "only {} samples of the tone: {}", tone.len(), text);
+    // The stock software must not be made to set its planes anew while
+    // the phone's sound has the amplifier (on a bench 193 it did, every
+    // five seconds, and its screens flashed through: 2026-11-29): the
+    // order of the planes stays as aastock put it for half a minute.
+    {
+        let mut changes = Vec::new();
+        for i in 0..30_000u32 {
+            assert_eq!(m.run(ms), Stop::Budget, "{:?}", m.cpu.fault);
+            let dppr = m.cpu.io.navi.as_ref().unwrap().du32(0x18);
+            if dppr & 15 != 0xb {
+                changes.push((i, dppr));
+            }
+        }
+        assert!(changes.is_empty(), "the stock software put its own planes in front {} times: {:08x?}", changes.len(), &changes[..changes.len().min(12)]);
+    }
     // And the stock software's volume knob is the phone's too.
     assert!(m.panel_knob("volume", 5));
     assert_eq!(m.run(2_000 * ms), Stop::Budget, "{:?}", m.cpu.fault);
