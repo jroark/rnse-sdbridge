@@ -76,6 +76,13 @@ static u8 key_latch[6];     /* those that went down while Android Auto was in fr
 /* The stock software's table of interrupt handlers, as its interrupt
  * entry (VBR + 0x600) finds it: a literal into r1 and then the handler
  * with mov.l @(r0, r1), r3. */
+static u32 *table(void);
+u32 *aa_table(void)
+{
+    u32 *t = aa_mark == RUNS ? table() : 0;
+    return t && ((u32)t >> 24) == 0x8e ? t : 0;
+}
+
 static u32 *table(void)
 {
     u32 pc = vbr_get() + 0x600, lit = 0;
@@ -347,6 +354,63 @@ static void keys_task(void)
     }
 }
 
+#ifdef AA_BESIDE
+/* The stock software parked.  Behind Android Auto its screens go on,
+ * and one of them does not keep still: the navigation's with no disc of
+ * its own in the drive, which sets the display's planes anew every five
+ * seconds for as long as it is shown (seen on a bench 193 and in the
+ * emulator, 2026-11-29; its radio and settings screens do not).  Each
+ * time is put right within a millisecond (beside.c), and now and then
+ * the display catches it all the same: a flash of the stock screen.
+ *
+ * So when the planes have been set anew three times within twenty
+ * seconds with Android Auto in front, the stock software is given a
+ * key of its own that takes it out of the navigation: CAR, pressed and
+ * let go, by reports of this program's as the short MEDIA is.  (In the
+ * emulator CAR, TEL, MEDIA and RADIO end it, SETUP, INFO and NAME do
+ * not: those are shown over the navigation, which goes on behind
+ * them.  CAR changes nothing of the sound.)  When MEDIA held brings
+ * its screens back it is given NAV, the screen it was on; a function
+ * key pressed instead is that key's screen anyway. */
+#define KEY_CAR 15
+#define KEY_NAV 2
+static u32 parked, park_key, park_step, park_at, park_from, park_count;
+
+static void park_press(u32 key)
+{
+    park_key = key;
+    park_step = 1;
+    park_at = now_ms;
+}
+
+static void park_task(void)
+{
+    u8 keys[8] = { 0, 0, 0, 0, 0, 0, 0, 0 };
+    if (park_step == 1) {
+        keys[park_key / 8] = (u8)(1 << (park_key % 8));
+        STOCK_KEY_REPORT(keys);
+        park_step = 2;
+        park_at = now_ms;
+    } else if (park_step == 2 && now_ms - park_at >= 200) {
+        STOCK_KEY_REPORT(keys);
+        park_step = 0;
+    }
+    if (!beside_front() || parked || park_step) {
+        park_from = now_ms;
+        park_count = beside_resets();
+        return;
+    }
+    if (now_ms - park_from >= 20000) {
+        park_from = now_ms;
+        park_count = beside_resets();
+    } else if (beside_resets() - park_count >= 3) {
+        parked = 1;
+        say("aastock: the stock software's screen does not keep still: CAR for it\n", 0, 0);
+        park_press(KEY_CAR);
+    }
+}
+#endif
+
 /* The stock OS's services (TRAPA #32), as the stock module APFM uses
  * them for its own task REX_TSK. */
 #define OS_DELAY 10         /* (time) */
@@ -416,12 +480,18 @@ static void task(void)
             toggle = 0;
             to_stock = 0;
             beside_show(!beside_front());
+            if (!beside_front() && parked) {
+                parked = 0;
+                park_press(KEY_NAV);        /* back to the screen it was on */
+            }
         }
         if (to_stock) {
             if (beside_front())
                 beside_show(0);
             to_stock = 0;
+            parked = 0;                     /* the key pressed is its screen now */
         }
+        park_task();
         beside_task();
         continue;
 #endif

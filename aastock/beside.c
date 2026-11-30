@@ -77,6 +77,86 @@ static void plane_setup(void)
     plane_set = 1;
 }
 
+/* A faster look than the tick's.  The stock software sets its planes
+ * anew whenever a screen of its own changes behind ours (its
+ * navigation asking for its disc does, every five seconds), and what
+ * the display unit shows of that depends on whether a picture begins
+ * before the planes are put right: a millisecond (the tick) let its
+ * screens flash through every few minutes on a bench 193 (2026-11-29).
+ * So while Android Auto is in front, and only then, timer 1 of the
+ * processor's three, which the stock software does not use (off, its
+ * interrupt's priority 0), interrupts every 100 us to do the tick's
+ * look: its handler in the stock software's table like the tick's
+ * (INTEVT 0x420, with the mask its entry gives the handler, the byte
+ * at 0x8e8d0600 + INTEVT / 32, at 15), priority 5, below the tick's 7.
+ * The timer runs on the peripheral clock / 4 as the tick's does (12.5
+ * MHz: the tick's constant is 12487). */
+#define TMU 0xffd80000
+#define TSTR (TMU + 0x04)
+#define TCOR1 (TMU + 0x14)
+#define TCNT1 (TMU + 0x18)
+#define TCR1 (TMU + 0x1c)
+#define IPRA 0xffd00004
+#define FAST_SLOT (0x420 >> 5)
+#define FAST_MASKS 0x8e8d0600
+u32 aa_fast_sp;
+u8 aa_fast_stack[1024];
+void aa_fast_entry(void);
+u32 sr_get(void);
+void sr_set(u32 sr);
+static u32 fast_runs, fast_old;
+static u8 fast_old_mask;
+void beside_tick(void);
+
+void beside_fast(void)
+{
+    REG16(TCR1) = 0x0020;           /* the underflow taken note of, its interrupt left on */
+    beside_tick();
+}
+
+static void fast(int on)
+{
+    u32 *t = aa_table(), sr;
+#ifndef AA_FAST
+    /* NOT IN USE: in the emulator the timer underflowed and its
+     * interrupt never came (IPRA read 0 here and the write put the
+     * tick's own priority at 0 for a while); the 193's interrupt
+     * controller is another block as well (0xff804000, rnse's
+     * docs/hardware-193.md), with a mask of its own for each source.
+     * Nothing for a unit until that is known. */
+    (void)on;
+    (void)sr;
+    (void)t;
+    return;
+#else
+    if (!t || (on != 0) == (fast_runs != 0))
+        return;
+    sr = sr_get();
+    sr_set(sr | 0xf0);
+    REG8(TSTR) = REG8(TSTR) & ~2;
+    if (on) {
+        fast_old = t[FAST_SLOT];
+        fast_old_mask = REG8(FAST_MASKS + FAST_SLOT);
+        t[FAST_SLOT] = (u32)aa_fast_entry;
+        REG8(FAST_MASKS + FAST_SLOT) = 0xf0;
+        REG32(TCOR1) = 1249;
+        REG32(TCNT1) = 1249;
+        REG16(TCR1) = 0x0020;
+        REG16(IPRA) = (u16)((REG16(IPRA) & ~0x0f00) | 0x0500);
+        REG8(TSTR) = REG8(TSTR) | 2;
+        fast_runs = 1;
+    } else {
+        REG16(TCR1) = 0;
+        REG16(IPRA) = (u16)(REG16(IPRA) & ~0x0f00);
+        t[FAST_SLOT] = fast_old;
+        REG8(FAST_MASKS + FAST_SLOT) = fast_old_mask;
+        fast_runs = 0;
+    }
+    sr_set(sr);
+    box_event(18, (u32)on << 16 | REG16(IPRA));     /* the black box: on or off, and the priorities as they are */
+#endif
+}
+
 /* From the tick, every millisecond. */
 void beside_tick(void)
 {
@@ -221,6 +301,13 @@ void aa_phone(int there)
         gone = 1;                   /* the task's to do */
 }
 
+/* How often the stock software has set our plane anew while Android
+ * Auto was in front (main.c's park_task). */
+u32 beside_resets(void)
+{
+    return set_again;
+}
+
 int beside_front(void)
 {
     return front;
@@ -232,6 +319,7 @@ void beside_show(int on)
     if (on && !plane_set)
         plane_setup();
     front = on;
+    fast(on);
     if (!on)
         REG32(DPPR) = priority(REG32(DPPR), 0);
     aa_sound(on);

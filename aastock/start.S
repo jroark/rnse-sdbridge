@@ -154,6 +154,49 @@ aa_tick_entry:
 3:      .long   aa_tick
 4:      .long   aa_stock_tick
 
+! The handler of timer 1's interrupt while Android Auto is in front
+! (beside.c, fast_on): entered from the stock software's interrupt entry
+! like its own handlers, with the interrupted program's registers in
+! place and PR at that entry's way out, to which it returns.
+        .global aa_fast_entry
+        .align  2
+aa_fast_entry:
+        mov.l   r0, @-r15
+        mov.l   r1, @-r15
+        mov.l   1f, r0
+        mov.l   r15, @r0
+        mov.l   2f, r15
+        mov.l   r2, @-r15
+        mov.l   r3, @-r15
+        mov.l   r4, @-r15
+        mov.l   r5, @-r15
+        mov.l   r6, @-r15
+        mov.l   r7, @-r15
+        sts.l   pr, @-r15
+        sts.l   mach, @-r15
+        sts.l   macl, @-r15
+        mov.l   3f, r0
+        jsr     @r0
+         nop
+        lds.l   @r15+, macl
+        lds.l   @r15+, mach
+        lds.l   @r15+, pr
+        mov.l   @r15+, r7
+        mov.l   @r15+, r6
+        mov.l   @r15+, r5
+        mov.l   @r15+, r4
+        mov.l   @r15+, r3
+        mov.l   @r15+, r2
+        mov.l   1f, r0
+        mov.l   @r0, r15
+        mov.l   @r15+, r1
+        rts
+         mov.l  @r15+, r0
+        .align  2
+1:      .long   aa_fast_sp
+2:      .long   aa_fast_stack + 1024
+3:      .long   beside_fast
+
 #ifdef AA_BOX
 ! In front of a stock handler for an exception (box.c): the processor
 ! has come through the stock entry at VBR + 0x100, which has used r0
