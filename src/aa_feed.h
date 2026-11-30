@@ -44,6 +44,11 @@ struct aa_feed {
     uint32_t acked;             /* of them, acknowledged */
     uint32_t backlog;           /* the 192's pictures read and not decoded, as it last said */
     uint32_t ack_since;         /* when the oldest acknowledgement became due (ms | 1; 0 none) */
+    /* At least this long between two pictures' acknowledgements (0: no
+     * such limit): the phone, which sends a picture only when the last
+     * is acknowledged, is held to what the unit decodes whatever the
+     * viewer says.  Set after aa_feed_init. */
+    uint32_t min_ack_ms, acked_at;
     uint32_t key_asked_seen;
     /* The phone's bytes not yet made into frames. */
     const uint8_t *pend;

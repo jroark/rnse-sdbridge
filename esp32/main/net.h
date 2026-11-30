@@ -19,4 +19,8 @@ int net_take(void);
  * point): a connection to it does not say so by itself. */
 unsigned net_departures(void);
 
+/* The devices on the bridge's network and each one's signal, as text
+ * for the log. */
+const char *net_say(void);
+
 #endif

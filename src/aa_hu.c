@@ -53,7 +53,9 @@ int aa_hu_discovery(uint8_t *out, uint32_t cap)
 {
     uint8_t ch[96], body[64], inner[32];
     struct aap_pb b, c, d, e;
-    static const uint32_t keys[] = { 0x03, 0x04, 0x13, 0x14, 0x15, 0x16, 0x17, 0x55, 0x57, 0x58, 65536 };
+    /* (126 and 127: MEDIA_PLAY and MEDIA_PAUSE, for a unit that goes to
+     * sleep and comes back: aa_hu_unit.) */
+    static const uint32_t keys[] = { 0x03, 0x04, 0x13, 0x14, 0x15, 0x16, 0x17, 0x54, 0x55, 0x57, 0x58, 126, 127, 65536, 65537, 65538, 65540 };
     unsigned i;
     aap_pb_init(&b, out, cap);
     aap_pb_id(&b, AAP_SERVICE_DISCOVERY_RESPONSE);
@@ -181,6 +183,26 @@ void aa_hu_ask_key_frame(struct aa_hu *h)
     LOG("asking for a key frame: video focus away and back\n");
     focus_as(h, 2);
     focus_as(h, 1);
+}
+
+/* The unit gone (asleep, switched off) or back.  Gone: the phone is
+ * told that the head unit shows its own screen (video focus 2), and,
+ * if it was playing, to pause: the key MEDIA_PAUSE (127), pressed and
+ * let go.  Back: MEDIA_PLAY (126) if it was paused so.  (Not the audio
+ * focus: told that it had lost the sound for a while, a phone went
+ * silent and its player went on through the track all the same; a
+ * bench 193, 2026-11-29.  The video's focus comes back with the key
+ * frame the unit's first read asks for, aa_hu_ask_key_frame.) */
+void aa_hu_unit(struct aa_hu *h, uint64_t us, int there, int playing)
+{
+    LOG(there ? "the unit is back%s\n" : "the unit is gone: video focus away%s\n",
+        !playing ? "" : there ? ": the phone is asked to play again" : ", the phone is asked to pause");
+    if (!there)
+        focus_as(h, 2);
+    if (playing) {
+        aa_hu_key(h, us, there ? 126 : 127, 1);
+        aa_hu_key(h, us, there ? 126 : 127, 0);
+    }
 }
 
 /* An input event: the timestamp (microseconds), then the event as field

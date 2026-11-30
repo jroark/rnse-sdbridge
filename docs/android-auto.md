@@ -387,3 +387,367 @@ after the start as it takes it to read a disc.
 Needs rnse-sdk v0.4.0 or later (sound and CAN on the 193; v0.3.0 for the 193's SD host, its 16-bit
 picture, `build.sh` building an example with a `place` file for the
 193).
+
+### A log on a card
+
+The first drive (2026-11-25, the ESP32-S3 fed from slot 2's 3.3 V): the
+connection came and went, the sound stuttered, the steering wheel's seek
+keys did nothing and the viewer did not end with the key out.  In a car
+nothing listens on CAN and the ESP32's console is not connected, so the
+viewer can keep a log on a card instead: built with `-DAA_LOG`
+(`aaviewer/log.c`), it appends text to a file `AALOG.TXT` on a FAT16 or
+FAT32 card (not exFAT) in the slot the bridge is not in.
+
+The file is made beforehand, full of zeros (16 MB is hours):
+
+```sh
+dd if=/dev/zero of=/Volumes/CARD/AALOG.TXT bs=1m count=16
+sync; diskutil eject diskN
+```
+
+Only that file's own sectors are ever written, never the card's tables.
+Each start of the viewer goes on at the first sector that is still
+zeros; a full file takes no more (delete it and make it again).  To
+read it: `tr -d '\0' < /Volumes/CARD/AALOG.TXT > aalog.txt`.
+
+At its start the viewer says on the screen, for three seconds, whether
+it found the file and whether a first write (read back and compared)
+worked: `LOG: AALOG.TXT IN SLOT 1, WRITING WORKS (WAY n)`.  The way is 1
+for CMD25 with the card as it was left, 2 after starting the card
+again, 3 for single sectors (CMD24); the kit's writes
+(`sdhi_write_multi`, `sdhi_write`) had been run on the emulator only
+when this was written.
+
+Each line begins with the viewer's clock (seconds since its start):
+
+- `screen:` what the screen said (the slots, the bridge found or lost);
+- `video:` and `sound:` every two seconds, the numbers of the CAN
+  reports (0xd5-0xd7 above);
+- `can:` every identifier on the car's bus at its first frame, the
+  changes of the ignition lock's (0x271, 0x2c3) and of 0x5c0-0x5c3 (the
+  steering wheel's keys are 0x5c3 in the kit) all, of the others at
+  most four in ten seconds each, and every thirty seconds how many
+  frames of each have come: which identifier moves when a key of the
+  wheel is pressed, and what the lock sends with the key out, can be
+  read off it;
+- `ignition:`, `wheel:`, `input:`, `display:`, `RETURN held`, `key
+  out`: what the viewer made of them;
+- `E`: a line of the ESP32-S3's own log, with its clock after the `E`
+  (below);
+- `link:` the bridge's reads stopped.
+
+The one SD host serves both slots.  The log's card is started once;
+for a write the host is switched to it and back to the bridge (the
+kit's `sdhi_card_set`: some 100 ms and the write, nothing read from the
+bridge meanwhile), every 15 s while pictures come
+(`-DAA_LOG_FLUSH_S=n`) and every 3 s without a bridge, and before the
+viewer ends.  A power cut loses what came since.  Each write is a short
+halt of the picture: a build for finding faults, not for keeping.
+
+**The bridge's log.**  The ESP32-S3's firmware keeps what it prints (the
+start's number and its cause, a brownout among them; devices joining
+and leaving its network, with the reason; the session; every second
+the rates and each device's signal) in a ring of 126 KB as well
+(`esp32/main/blog.c`).  The viewer reads it through the link, a page a
+sector (`aalink.h`, "The bridge's log": the input sectors of kind 3,
+which are no events), and puts its lines into the file.  The same text
+is at `http://192.168.4.1/` for a device on the bridge's network.
+
+Tested on the emulator (`viewer_keeps_a_log_on_a_card_on_the_193`: a
+card with the file in two runs of clusters, the bridge's card beside
+it); not yet on a unit.
+
+### The camera
+
+A rear view camera on the unit's analog RGB input (the TV tuner's) does
+not show by itself under the viewer: the stock software puts that
+picture on the screen, and only for its own camera controller.  How it
+does that was read off the stock software (V575 0350) on the emulator,
+2026-11-25:
+
+- It listens to CAN 0x543 (the camera controller's; bit 0 of the first
+  byte: the picture is wanted), not to the reverse gear, and acts only
+  with adaptation channel 4 at 2 (`adp_RvcActivation`; with 1 or 0
+  nothing happens).
+- Then: the video input's clock on (`0xffcc0024` bit 16 cleared); the
+  input at `0xffc51000` enabled (`+0x00 = 0x10449`) and `0xffc53010 =
+  0x11`; four settings over I2C (the master at `0xff908000`, of the
+  R-Car kind) to the device at address 0x4c: registers 1, 2, 3 and 0x11
+  = 0x3f, 0x50, 0x10, 0x20, which fit an AD9883-type RGB converter (a
+  line of 0x3f5 + 1 clocks); the input's window and three buffers of
+  832 x 496 x 2 bytes (`+0x30..0x38`), capture without end (`+0x08 =
+  2`), `0xffc53010 = 0x2011`, then `0x3011`; the display unit's first
+  plane on the same three buffers (mode `0x04004031`) and enabled in
+  the priority register.  Off: `+0x08 = 0`, the enable bit cleared,
+  `0xffc53010 = 0x11`.
+
+The emulator models neither the converter nor the input (the I2C
+transfer was stepped over to see the rest), so this is the order of
+the stock software's writes and nothing about what a unit then shows.
+
+`-DAA_CAMERA` (`aaviewer/camera.c`) does the same while the car is in
+reverse (CAN 0x351, bit 1 of the first byte), with buffers of its own
+and that plane alone on the screen, and puts the viewer's picture back
+when no pictures come for a second and a half.  The log says how each
+I2C setting went and what the input's status is.  Not yet seen on a
+unit.
+
+## In the stock software of the 193 (`aastock/`)
+
+(2026-11-23, in the emulator; on a bench 193 since 2026-11-29, "On a
+bench 193" below, which says what of this section a unit has shown and
+what it put right.  It is an installation in flash.)  The aim: the stock software with
+Android Auto in it, no disc, the bridge soldered to the back of the
+unit's slot 2.  `aastock/` is a program that `rnse staged` (rnse's
+`docs/firmware-format.md`, "A program behind a module") packs behind
+the stock module `APFM` on a copy of the North American update disc
+(V575: software 1050 of the disc of index 0230, the last one of Audi's,
+or 10AA of 0320); the disc's own loader installs it, and the stock
+software calls it at the second stage of its start.
+
+    sh ../rnse-sdk/build.sh 193 $PWD/aaviewer                 # the viewer, and the kit's objects
+    BESIDE=1 aastock/build.sh                                 # out/aastock.bin: Android Auto beside the stock software
+    aastock/build.sh ../rnse-sdk/out/aaviewer-193.bin         # or: the take-over build
+    rnse staged NA_FW_0320_0350.iso V575 aastock/out/aastock.bin out.iso
+    rnse boot out.iso --variant V575 --ignition --sd-card bridge.img --key MEDIA@30000+1700 ...
+
+Two builds:
+
+* **Take-over** (the first milestone).  The viewer's image lies in
+  flash behind the program.  MEDIA held for 1.5 s, or a phone reported
+  by the bridge, stops the stock software and starts the viewer as a
+  loader disc does today; its way out is a restart of the unit.
+* **Beside** (`BESIDE=1`).  The viewer runs as a task among the stock
+  software's, which goes on with radio, CAN, keys and its screens.  The
+  phone's first picture comes in front by itself; MEDIA held switches
+  between Android Auto and the stock screens.  A short MEDIA is the
+  stock software's key as before.
+
+What it uses of the stock software, found in the emulator for OS
+V57510AA and at the same addresses in V5751050, the software of the
+disc of index 0230 (`aastock/find/find.py` finds them in a build's OS
+module by the routines' first instructions; `aastock/main.c`,
+`start.S`; a disc of another build is refused when packed, by the words
+the patches expect):
+
+| | |
+|---|---|
+| memory | 10 MiB (6 in the take-over build) claimed at stage 2 from the boot ROM's pool, where and as the stock modules claim theirs (TRAPA #62, services 4 and 5), behind `APFM`'s own claim; it comes out of what becomes the OS's heap.  Not at stage 1: on a unit a claim made there does not hold (below) |
+| a task | TRAPA #32 with 30 in r2 and a description in r4 (id, entry, priority, stack, size), at stage 2, as `APFM` does for its own task; delay: 10 in r2, milliseconds in r4.  Ids 0x5d and 0x5e, the viewer at priority 60 |
+| time | the stock tick's handler, in the table the interrupt entry uses (as rnse-sdk's `examples/side193`), put there by the task once the stock software runs: the third stage, where it was done at first, is not called on a unit |
+| cards | beside: the kit's own SD code (`src/hw193.c` of rnse-sdk) on the host the stock driver has, in turns with it: under the stock driver's semaphore (taken with `0x80653b44`, given back with `0x80653b10`, its number at 0x8ead1118 + 0x2ae), with the host's registers put back before it is given back.  The take-over build's look for a phone still goes through the stock driver (`0x80653598(drive, sector, buffer, count)`), which only works for a card the stock driver has started |
+| keys | the faceplate driver's routines for a report of the keys and for one of the knobs, in its table of messages (the words at 0x8054ea10 and 0x8054ea14): ours in their place change the report and call them |
+| picture | plane 4 of the display unit, which the stock software leaves out of use, with a surface of our own, put in front through the priority register; the tick puts it back within a millisecond of the stock software writing that register |
+
+`aastock/shim.c` is what the viewer gets in the place of the kit's
+hardware layer; the viewer's source is the one of the loader disc
+(`-DAA_STOCK` only keeps it off the CAN controller).
+
+Tested (`tests/aastock.rs`, with `RNSE_DISC`): the take-over on MEDIA
+held and on a phone's arrival, each frame's CRC as ffmpeg's; two
+minutes of keys without a bridge with every screen as the stock
+software's; beside, the twelve pictures of the test stream decoded
+with the stock software running (38 ms a picture to decode there, by
+the emulator's count of instructions), in front by themselves, the
+stock screen untouched by keys pressed meanwhile, its own keys back
+after MEDIA held, and the display's key its own throughout; an MP3
+file played by the stock software from a card in one slot, both tones
+right and no gap, while the viewer reads the bridge in the other
+(the slots the other way round from a unit: the emulated stock
+software does not get a card in the emulator's second slot started,
+with or without this program).
+
+Not done, and what stands in the way of a unit:
+
+* **On a bench 193** (2026-11-23, index 0320, OS V57510AA: its OS
+  header and the start of `APFM` are the disc's, read over CAN by
+  rnse-sdk's `dump193`): with the bridge (an ESP32-S3) wired to slot 2
+  and nothing in the slot, the SD host says "no card" (+0x1c = 0x0720
+  for both slots) and the stock software sends the slot no clock and
+  no command, three starts of 78 s; the kit's driver reaches the bridge
+  all the same.  With an empty card adapter in the slot the stock
+  driver starts the bridge and goes round for ever, some 80 commands
+  and 6 refusals a second (it asks for four data lines; the bridge has
+  one), never reading a sector.  So the slot stays empty, the bridge is
+  ours to start, and the stock software never knows of it: that is what
+  the beside build does, and the emulator has the same switch
+  (`--sd-undetected`).  The modified software itself has not been on
+  the unit.
+* Sound (the stock software's own path to the amplifier), the
+  steering wheel's keys (the stock software has the CAN controller),
+  the phone's picture in more than the viewer's 256 colours.
+* The key that opens and closes the display is the stock software's
+  with Android Auto in front, and tested so (the motor runs, the
+  display moves and comes back).  CD EJECT is passed on the same way
+  and is not tested: there is no disc in these runs.
+* What 8 MiB less heap does to navigation; whether the display unit of
+  a real 193 shows plane 4 as the emulator does; the stock driver's
+  speed with the bridge (it reads a sector a command).
+* The emulator's bridge is a card image: a bridge that makes its
+  sectors up as the phone sends is not modelled.
+* Every address above is of one build.  A bench unit on software 0310
+  has OS V57510A0.
+
+### On a bench 193 (2026-11-29)
+
+V575, software 1050 (the disc of index 0230), a Pico W bridge
+(`PICOAA` db1b5a4) on slot 2, the unit on a bench with a CANable.  The
+first image was installed from a disc; every one after it went in over
+CAN (`apfmwrite`, below).  What the unit showed, in the order it did:
+
+* **`rts` with `ldc r4, sr` in its delay slot** is a slot illegal
+  instruction (EXPEVT 0x1a0) on the processor, and the stock software's
+  answer to that is a restart half a second later: ten of them, then
+  the boot ROM's "Set Original CD-ROM".  It was the first thing the
+  program's task did.  The emulator ran it; it has the exception now
+  (and for PC-relative moves in a delay slot).  Found by halves over
+  CAN: the program with nothing in it, with one task, with a task that
+  waits three seconds first.
+* **The black box** (`BOX=1`, `aastock/box.c`): records on CAN 0x7F8
+  from mailbox 7 while the stock software runs: where the tick
+  interrupted it every 20 ms (a profile), events, the processor's
+  exceptions through the stock software's own table of handlers, the
+  viewer's console and its reports.  Everything below was read from it.
+* **The key routines at pinned addresses** (`aa_key_pin`, `aa_knob_pin`
+  in `start.S`, `link.ld`): the two words of the stock software that
+  are changed name them, so another build of the program goes behind
+  `APFM` with the stock words as they are, over CAN.
+* **The caches.**  The stock software has CCR at 0x101 (read on the
+  unit): the caches on, P1 written through, P0 with copy-back, MMUCR
+  0.  The program is linked for P0 (0x0cb00000), where the stock
+  software's own application runs, and all of it but the start is
+  copied to RAM at stage 2 (written back from the cache before it is
+  run).  What hardware reads past the cache is written back: the sound
+  blocks (the kit does), the surface.
+* **The picture.**  Plane 4 with a transparent colour of 0x8000 let the
+  stock screens through its black: the A bit of a 1555 pixel does not
+  count for the transparent colour either.  Mode bit 14 (no
+  transparent colour) ended it.  The viewer's YCbCr pictures
+  (`-DAA_YUV=1 -DAA_YUV_SQ`) go to the same plane 4, which takes that
+  format as plane 2 does; the store queues a line at a time with
+  interrupts held off and QACR0/1 put back, since the stock navigation
+  uses a store queue too.  The program takes 10 MiB for it.
+* **The stock software sets the planes anew** behind Android Auto:
+  DPPR to its own order and plane 4's mode to 0.  Now and then for a
+  change of its screen; every five seconds for as long as its
+  navigation is the mode it is in with no disc of its own in the drive
+  (the same in the emulator, `rnse boot ... --no-disc --key NAV@...`).
+  The tick puts both right within a millisecond, and the display still
+  catches some.  So the program takes the stock software out of that
+  mode when it sees the pattern: a CAR key of its own making (CAR, TEL,
+  MEDIA and RADIO end it; SETUP, INFO and NAME are shown over the
+  navigation, which goes on), and NAV again when MEDIA held brings the
+  stock screens back.  With that the flashing stopped.
+* **Sound.**  The kit's sound output as it is (the chip's sound
+  interface and DMA channel 3), while the phone's sound has the
+  amplifier: asked through the stock software's own routine for a
+  message on a serial line (`S_RADIO_SEND(0, message, time)`: the radio
+  processor's is line 0; the message from its command on, the length
+  in two bytes), with 81 [08 04 volume 0 0 0 0 01 03] and 81 [0a 0d] as
+  the kit's `radio_source`, and the tuner back with [08 03 ...] and
+  [0a 02].  The stock software's own word for the source it wants (8
+  bytes before `S_AMP`, where it has the source and the volume as
+  asked) is set to match, or it asks for its own again every four
+  seconds (in the emulator); not in the first fifteen seconds, when it
+  asks for the tuner whatever is there.  The volume is the stock
+  software's knob.  The channel plays two blocks of 46 ms by itself and
+  must be given the next in time: from the tick here, since the viewer
+  comes to it only between pictures (in six minutes the channel stood
+  still for 1 ms).  What is left to hear is the viewer's own buffer
+  running empty at the start of a session and when the stock software
+  takes the processor for a second.
+* **Keys.**  The function keys (RADIO, NAME, TEL, NAV, INFO, CAR,
+  SETUP, and a short MEDIA) are the stock software's with Android Auto
+  in front: its screens come back with the key's.  MEDIA held brings
+  Android Auto in front again.  Display and CD EJECT work with it in
+  front (tried).
+* **Numbers**: 25 to 30 pictures a second, 21 to 30 ms to decode one,
+  2 to 5 to show it, 2 to 3 to read it; a third of the processor idle.
+* **The bridge**, not this program: it gave nothing for the first one
+  to two minutes of two sessions, and once stopped answering for three
+  seconds and came back with no phone (the viewer's "the card processor
+  stopped", then "no phone"), which took the picture and the sound
+  away for twenty seconds.
+
+In the emulator only, so far: the steering wheel's keys (read from the
+stock software's own mailbox for 0x5C3 where the controller leaves the
+frame; `the_steering_wheel_s_keys_beside_the_stock_software`).
+
+Other builds.  The stock software's places are in a header a build
+(`aastock/builds/`, `STOCK=` for `build.sh`; `aastock/find/find.py`
+writes one from a build's OS module).  V574 1040 and VB48 1000 (the
+European disc of index 0220 / 0700) have theirs, and do not work yet:
+they have two more modules, VRM and DIG, that set the pool to their own
+ends behind `APFM`'s stage 2, below this program's RAM, so that the
+OS's heap comes to lie over it (VB48 in the emulator: an address error
+soon after the start); and `rnse staged` cannot yet pack V574, which is
+not the last variant of its disc.  The claim has to be made where the
+OS takes the pool for its heap, by a word of the stock software changed
+for that.
+
+### The diagnostic resident (`aastock/diag.c`)
+
+A second program for the same place behind `APFM`, to ask a unit that
+runs the stock software: rnse-sdk's `examples/side193` (the monitor
+that answered on a bench 193 from a disc) started by the stock software
+itself at every start.  It changes no word of the stock software, reads
+no key and calls nothing of the stock software but the OS's services
+for a task; it claims 64 KiB at stage 2, describes a task there, and
+the task puts it in front of the tick handler once the stock software
+runs; from the tick it answers on CAN (requests 0x7F2, answers 0x7F3, a
+block's bytes 0x7F9, records 0x7F8; `mon193`'s protocol, which
+rnse-sdk's `tools/bench193.py` speaks).  A frame counts as sent when
+the controller acknowledges it.
+
+    DIAG=1 aastock/build.sh                                   # out/aadiag.bin
+    rnse staged NA_FW_0230_0260.iso V575 aastock/out/aadiag.bin aadiag.iso --index NNNN
+
+Tested (`tests/aadiag.rs`, arbitrary RAM and the caches modelled, with
+the disc of 10AA or of 1050): its answers beside the stock software (a
+block of 52 frames with its CRC among them), writes to the flash and
+the battery-backed memory refused, the stock software's screens, keys
+and own frames as without it, OFF; the display opening and a disc
+ejected with it as without it; and the whole way there and back by the
+stock software's own update.
+
+**On a bench 193** (H07, software 1050 from the disc of index 0230,
+2026-11-28).  Four versions went on the unit, the first three silent;
+what each showed (read from its RAM with rnse-sdk's `examples/dump193`
+pushed to the SD loader, and at last asked of the program itself):
+
+| version | what it did | what the unit showed |
+|---|---|---|
+| a program that only returns | nothing | the longer module installs, the software runs as before for as long as it was left, a disc left in at its own index is not taken again |
+| 2 | RAM claimed at stage 1, tick hooked at stage 3 | silent.  Its mark was set, and the operating system's pool header stood in the RAM it had claimed: a claim at stage 1 does not hold |
+| 3 | RAM claimed at stage 2 | silent.  The claim held, the pool had stood at 0x0caf0fe8 as in the emulator; nothing of stage 3 |
+| 4 | stage 3 counted, and a task that hooks the tick | **answers.**  Stage 3 was called 0 times; the task's description was taken (answer 0), the task hooked the tick (table 0x8e8d0400, handler 0x804cc3e4, VBR 0x80400290); 301 clock records in ten minutes without a gap, no frame given up, display and eject as on the stock unit |
+
+So a program behind `APFM` claims its RAM and describes its tasks at
+stage 2 and does everything else from a task.  rnse's stand-in for the
+boot ROM was changed to fail where the unit did.
+
+The same day showed what does *not* run on that unit: the software of
+index 0320 (10AA) with the anti-theft patch for a changed drive
+(`drive-swap-0340.iso`), with the unit's own drive back in it,
+restarted about 195 s after every start and left one wrong word in the
+OS module (0x00401554), after which the boot ROM asked for a disc.
+That is that image's doing, not a longer `APFM`'s; the cause was not
+looked for.
+
+### Writing `APFM` over CAN (`aastock/apfmwrite/`)
+
+For a bench unit, asked for, and the one program here that writes
+flash: pushed to the SD loader (`canbench.py run PORT LOG --push
+aastock/out/apfmwrite-193.bin`, the loader disc in the drive), it
+erases the one block the module `APFM` lies in (128 KiB at 0x00b00000)
+and writes the module it carries, then starts the unit again.  It
+checks first that its module is an `APFM` for that address with the
+sum in its header, that the flash has one of the same version there and
+the directory names it, and that the block is erased behind it; no
+command goes to an address outside the block.  The commands are the
+stock loader's.  `aastock/apfmwrite/build.sh DISC.iso` makes it from a
+disc `rnse staged` wrote.  On the bench unit: erased in 0.52 s, 28 KB
+written, every word as written, about 8 s with the push.  No loader,
+menu or resident offers it, and it is for one module of one block: a
+resident with the viewer in it is longer than that and goes by disc.
+

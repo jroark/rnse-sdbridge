@@ -27,10 +27,16 @@ static void on_wifi(void *arg, esp_event_base_t base, int32_t id, void *data)
         have_ip = 0;
         esp_wifi_connect();
     } else if (base == WIFI_EVENT && id == WIFI_EVENT_AP_STACONNECTED) {
-        printf("Wi-Fi: a device joined\n");
+        const wifi_event_ap_staconnected_t *e = data;
+        printf("Wi-Fi: a device joined (%02x:%02x:%02x:%02x:%02x:%02x)\n", e->mac[0], e->mac[1], e->mac[2], e->mac[3], e->mac[4], e->mac[5]);
     } else if (base == WIFI_EVENT && id == WIFI_EVENT_AP_STADISCONNECTED) {
+        const wifi_event_ap_stadisconnected_t *e = data;
         departures = departures + 1;
-        printf("Wi-Fi: a device left\n");
+        /* (The reason as 802.11 numbers them: 2, 4 the device went quiet
+         * or out of reach, 3, 8 it left by itself, 15 the key's handshake
+         * timed out, ...) */
+        printf("Wi-Fi: a device left (%02x:%02x:%02x:%02x:%02x:%02x), reason %d\n", e->mac[0], e->mac[1], e->mac[2], e->mac[3],
+            e->mac[4], e->mac[5], (int)e->reason);
     } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
         const ip_event_got_ip_t *e = data;
         printf("Wi-Fi: joined, address " IPSTR ", gateway " IPSTR "\n", IP2STR(&e->ip_info.ip), IP2STR(&e->ip_info.gw));
@@ -147,6 +153,23 @@ static void net_task(void *arg)
         }
         vTaskDelay(pdMS_TO_TICKS(2000));
     }
+}
+
+/* The devices on the bridge's network and how strongly each is heard,
+ * for the log. */
+const char *net_say(void)
+{
+    static char text[64];
+    wifi_sta_list_t list;
+    int i, n;
+    if (!ap)
+        return have_ip ? "joined" : "not joined";
+    if (esp_wifi_ap_get_sta_list(&list) != ESP_OK)
+        return "?";
+    n = snprintf(text, sizeof text, "%d device%s", list.num, list.num == 1 ? "" : "s");
+    for (i = 0; i < list.num && n < (int)sizeof text - 12; i++)
+        n += snprintf(text + n, sizeof text - (size_t)n, " %d dBm", list.sta[i].rssi);
+    return text;
 }
 
 unsigned net_departures(void)

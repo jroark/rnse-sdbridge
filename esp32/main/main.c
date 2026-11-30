@@ -56,6 +56,12 @@ static volatile uint32_t last_window_read;
 /* From the card's loop, on its core (sdcard.h). */
 static void IRAM_ATTR link_words(uint32_t index, uint32_t *w)
 {
+    /* A page of this firmware's log (aalink.h; blog.c). */
+    if (index >= AALINK_INPUT_FIRST && index < AALINK_FILE_SECTORS
+        && AALINK_IN_KIND(index - AALINK_INPUT_FIRST) == AALINK_IN_LOG) {
+        blog_sector((index - AALINK_INPUT_FIRST) & 0xff, w);
+        return;
+    }
     aastream_sector(&stream, index, w);
 }
 
@@ -92,12 +98,36 @@ static int link_send(void *ctx, const uint8_t *p, uint32_t n)
     if (via == LINK_USB)
         return usb_aoa_send(p, n);
     if (via == LINK_TCP) {
+        /* (The socket does not block, for the reads: a send that finds
+         * lwIP's buffer full, 5760 bytes of it, says so and is no
+         * failure.  It was taken for one, and the session closed and
+         * begun again, whenever more went out at once than the phone had
+         * yet acknowledged: twice in three minutes in a car, 2026-11-25.
+         * Now it waits for room, three seconds at most.) */
+        uint64_t since = (uint64_t)esp_timer_get_time();
         while (n) {
             int k = send(tcp, p, n, 0);
-            if (k <= 0)
+            if (k > 0) {
+                p += k;
+                n -= (uint32_t)k;
+                since = (uint64_t)esp_timer_get_time();
+                continue;
+            }
+            if (k == 0 || (errno != EAGAIN && errno != EWOULDBLOCK)) {
+                printf("send to the phone: error %d (%s)\n", errno, strerror(errno));
                 return -1;
-            p += k;
-            n -= (uint32_t)k;
+            }
+            if ((uint64_t)esp_timer_get_time() - since > 3000000) {
+                printf("send to the phone: no room for 3 s\n");
+                return -1;
+            }
+            {
+                fd_set w;
+                struct timeval tv = { 0, 20000 };
+                FD_ZERO(&w);
+                FD_SET(tcp, &w);
+                select(tcp + 1, NULL, &w, NULL, &tv);
+            }
         }
         return 0;
     }
@@ -138,12 +168,19 @@ static void stats(void)
         return;
     if (feed->ses.state == AA_S_AUTHED && (feed->streaming || link_bytes != last_link))
         printf("%4lus: video %lu fps; %s %lu KB/s; decrypting %lu%% of the time; %lu acks; stream %lu of %u blocks, "
-               "%lu pauses, sound dropped %lu; heap %lu\n",
+               "%lu pauses, sound dropped %lu; heap %lu; Wi-Fi: %s\n",
             (unsigned long)((now - feed->ses.t_auth) / 1000000), (unsigned long)((feed->videos_in - last_videos) * 1000 / dt),
             via == LINK_TCP ? "TCP" : "USB", (unsigned long)((link_bytes - last_link) * 1000 / 1024 / dt),
             (unsigned long)((feed->ses.decrypt_us - last_decrypt) / 10 / dt), (unsigned long)feed->ses.hu.v.acks,
             (unsigned long)(stream.head - stream.tail), (unsigned)LINK_BLOCKS, (unsigned long)feed->pauses,
-            (unsigned long)feed->sound_dropped, (unsigned long)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
+            (unsigned long)feed->sound_dropped, (unsigned long)heap_caps_get_free_size(MALLOC_CAP_INTERNAL), net_say());
+    else {
+        /* Without a session: how things stand, every ten seconds. */
+        static unsigned quiet;
+        if (quiet++ % 10 == 0)
+            printf("no session (%s); Wi-Fi: %s; heap %lu\n", via == LINK_TCP ? "TCP open" : via == LINK_USB ? "USB open" : "no link",
+                net_say(), (unsigned long)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
+    }
     sdcard_report(0);
     t_last = now;
     last_link = link_bytes;
@@ -158,6 +195,7 @@ static void phone_task(void *arg)
     struct aa_session_cert cert = { hu_cert_pem, sizeof hu_cert_pem, HU_CERT_WIRE ? hu_cert_wire : NULL,
                                     HU_CERT_WIRE ? sizeof hu_cert_wire : 0, hu_key_pem, sizeof hu_key_pem };
     int wifi;
+    blog_init();
     feed = heap_caps_calloc(1, sizeof *feed, MALLOC_CAP_SPIRAM);
     tcp_buf = heap_caps_malloc(TCP_BUF, MALLOC_CAP_SPIRAM);
     if (!feed || !tcp_buf) {
@@ -187,6 +225,8 @@ static void phone_task(void *arg)
     volume_link = link_words;
     usb_aoa_start();
     wifi = net_start();
+    if (wifi)
+        blog_serve();
     {
         /* The card last: its loop takes the second core for good. */
         static const struct sdcard_hooks hooks = { card_read, card_sent };

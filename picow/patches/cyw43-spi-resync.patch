@@ -1,0 +1,81 @@
+For the CYW43 that stops answering in a slot of the 193 (docs/picow.md,
+"hdr mismatch").  Applied by hand to a copy of the SDK for the firmware
+on the bench board since 2026-11-29; no build applies it by itself.
+The gSPI status is read twice and must agree before its length is
+trusted; on a header that is none the chip is told to drop what it holds
+of F2, the headers are counted (cyw43_hdr_mismatches: picow/aabridge.c
+starts the board again at three), and the first says what the bus
+itself answers.  The first two did not help on the bench: six headers
+that were none came in a second after 19 minutes, each with a length the
+status gave twice, and nothing came back.  Against pico-sdk's
+lib/cyw43-driver at c1075d4: git apply from that directory.
+
+diff --git a/src/cyw43_ll.c b/src/cyw43_ll.c
+index 033eec2..ffdd2f8 100644
+--- a/src/cyw43_ll.c
++++ b/src/cyw43_ll.c
+@@ -285,6 +285,10 @@ static void cyw43_xxd(size_t len, const uint8_t *buf) {
+ #define CYW43_WPA_MAX_PASSWORD_LEN 64
+ #define CYW43_WPA_SAE_MAX_PASSWORD_LEN 128
+ 
++// Frames whose header was not one (the SPI bus): for whoever watches the
++// chip (rnse-sdbridge's picow/aabridge.c starts the board again).
++volatile uint32_t cyw43_hdr_mismatches;
++
+ static int cyw43_ll_sdpcm_poll_device(cyw43_int_t *self, size_t *len, uint8_t **buf);
+ static void cyw43_write_iovar_n(cyw43_int_t *self, const char *var, size_t len, const void *buf, uint32_t iface);
+ 
+@@ -1098,11 +1102,16 @@ static int cyw43_ll_sdpcm_poll_device(cyw43_int_t *self, size_t *len, uint8_t **
+     #define GSPI_PACKET_OVERHEAD 8
+     uint32_t bus_gspi_status = 0;
+ 
++    // The status twice, and the same both times: its length field says
++    // how much of F2 to read, and one bit wrong in it leaves the rest of a
++    // frame in the FIFO, after which no header is where it is looked for
++    // ("hdr mismatch" for good, the transmit credits never updated again).
+     for (int i = 0; i < 1000; ++i) {
+         bus_gspi_status = cyw43_read_reg_u32(self, BUS_FUNCTION, SPI_STATUS_REGISTER);
+-        if (bus_gspi_status != 0xFFFFFFFF) {
++        if (bus_gspi_status != 0xFFFFFFFF && bus_gspi_status == cyw43_read_reg_u32(self, BUS_FUNCTION, SPI_STATUS_REGISTER)) {
+             break;
+         }
++        bus_gspi_status = 0xFFFFFFFF;
+     }
+     CYW43_VDEBUG("bus_gspi_status 0x%x 0x%x\n", bus_gspi_status, bus_gspi_status >> 9);
+     if (bus_gspi_status == 0xFFFFFFFF) {
+@@ -1141,7 +1150,34 @@ static int cyw43_ll_sdpcm_poll_device(cyw43_int_t *self, size_t *len, uint8_t **
+     }
+     self->had_successful_packet = true;
+     if ((hdr[0] ^ hdr[1]) != 0xffff) {
+-        CYW43_WARN("error: hdr mismatch %04x ^ %04x\n", hdr[0], hdr[1]);
++        CYW43_WARN("error: hdr mismatch %04x ^ %04x (status %08x, %u bytes)\n", hdr[0], hdr[1], (unsigned)bus_gspi_status, (unsigned)bytes_pending);
++        // The first of them: what the bus itself says (its test word,
++        // 0xfeedbead when the bus is as it was set up, and its control
++        // word), the status once more, and how the bytes read begin.
++        if (cyw43_hdr_mismatches++ == 0) {
++            const uint8_t *q = (const uint8_t *)self->spid_buf;
++            CYW43_WARN("  bus: test %08x control %08x status %08x\n",
++                (unsigned)cyw43_read_reg_u32(self, BUS_FUNCTION, SPI_READ_TEST_REGISTER),
++                (unsigned)cyw43_read_reg_u32(self, BUS_FUNCTION, SPI_BUS_CONTROL),
++                (unsigned)cyw43_read_reg_u32(self, BUS_FUNCTION, SPI_STATUS_REGISTER));
++            // The frame as it was read: its first 48 bytes and its last 16.
++            for (unsigned at = 0; at < 48 && at + 16 <= ((bytes_pending + 15) & ~15u); at += 16) {
++                CYW43_WARN("  read %4u: %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x\n", at,
++                    q[at], q[at + 1], q[at + 2], q[at + 3], q[at + 4], q[at + 5], q[at + 6], q[at + 7],
++                    q[at + 8], q[at + 9], q[at + 10], q[at + 11], q[at + 12], q[at + 13], q[at + 14], q[at + 15]);
++            }
++            if (bytes_pending >= 64) {
++                unsigned at = (bytes_pending - 16) & ~3u;
++                CYW43_WARN("  read %4u: %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x\n", at,
++                    q[at], q[at + 1], q[at + 2], q[at + 3], q[at + 4], q[at + 5], q[at + 6], q[at + 7],
++                    q[at + 8], q[at + 9], q[at + 10], q[at + 11], q[at + 12], q[at + 13], q[at + 14], q[at + 15]);
++            }
++        }
++        // What was read is not a frame from its start: have the chip drop
++        // what it holds of F2 and begin at a frame again (as for an
++        // underflow above; whd_bus_spi_read_frame does the same).
++        cyw43_write_reg_u8(self, BACKPLANE_FUNCTION, SPI_FRAME_CONTROL, (1 << 0));
++        self->had_successful_packet = false;
+         return -1;
+     }
+     return sdpcm_process_rx_packet(self, self->spid_buf, len, buf);
