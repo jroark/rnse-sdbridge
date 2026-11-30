@@ -894,14 +894,19 @@ static void watch_unit(void)
 {
     static uint32_t last_reads, read_at, heard_at;
     static uint64_t heard;
-    static int told_gone, playing, paused;
+    static int told_gone, playing, paused, heard_once;
     uint32_t now = ms();
-    /* Whether the phone plays: its sound came in within the last second. */
-    if (now - heard_at >= 1000) {
-        playing = feed.ses.hu.audio_bytes != heard;
+    /* Whether the phone plays: its sound came in within the last ten
+     * seconds.  (Not the last one: a unit that stops reading holds the
+     * phone's sound back before it is taken for gone, and on a bench
+     * 193 the sound was at nothing in the second the unit was, so no
+     * pause was asked for, 2026-11-29.) */
+    if (feed.ses.hu.audio_bytes != heard) {
         heard = feed.ses.hu.audio_bytes;
         heard_at = now;
+        heard_once = 1;
     }
+    playing = heard_once && now - heard_at < 10000;
     /* Back: said to the phone here, on this core, once the card's core
      * has seen the read. */
     if (unit_seen && told_gone) {
@@ -1014,6 +1019,12 @@ static void core1(void)
         stats();
         watch_cyw43();
         watch_unit();
+#ifndef PICOAA_BT_STAYS
+        /* (The experiment of btstart_radio: off once a session has run
+         * for fifteen seconds.) */
+        if (link_pcb && feed.ses.state == AA_S_AUTHED && link_us(NULL) - feed.ses.t_auth > 15000000)
+            btstart_radio(0);
+#endif
         led();
     }
 }

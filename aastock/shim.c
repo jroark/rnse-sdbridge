@@ -258,12 +258,46 @@ void car_init(void) {}
 static volatile u8 wheel_now[2], wheel_given[2], wheel_39;
 static volatile u32 wheel_seen;
 
+/* The unit switched off by its knob (standby: the screen dark, the
+ * amplifier quiet, the stock software and this program running on).
+ * The stock software says how it stands in its status message, 0x661,
+ * once a second: the low two bits of its first byte are 3 while the
+ * unit is on (83 or a3 on a bench 193 and in the emulator), 0 in
+ * standby (80), 1 and 2 on the way.  Read like the wheel's message,
+ * from the mailbox it is sent from.  The viewer asks (aa_standby) and
+ * has the phone pause what it plays.  Only once the unit has been seen
+ * on, and after three seconds of not being: a unit whose message never
+ * says 3 is never taken for off.
+ * On a bench 193 (2026-11-29) the message said standby as the knob was
+ * held, and never said on again: a unit switched off so sends nothing
+ * on CAN any more, switched on again or not.  So nothing may wait for
+ * "on": a first version left the bridge unread until then, and Android
+ * Auto stood still for good.  A second standby is not seen there
+ * either.  (The emulator has no knob to switch the unit off.) */
+static volatile u32 unit_on_seen, unit_on_at;
+
+static void standby_look(u32 n, u16 id)
+{
+    if ((id >> 2 & 0x7ff) != 0x661)
+        return;
+    if ((REG8(STOCK_CAN_MB(n) + 0x08) & 3) == 3 && (REG8(STOCK_CAN_MB(n) + 0x08) & 3) == 3) {
+        unit_on_seen = 1;
+        unit_on_at = aa_millis();
+    }
+}
+
+int aa_standby(void)
+{
+    return unit_on_seen && aa_millis() - unit_on_at > 3000;
+}
+
 void aa_wheel_tick(void)
 {
     u32 n;
     for (n = 0; n < 32; n++) {
         u16 id = REG16(STOCK_CAN_MB(n)), ctl = REG16(STOCK_CAN_MB(n) + 0x10);
         u8 a, b;
+        standby_look(n, id);
         if ((id >> 2 & 0x7ff) != 0x5c3 || (ctl >> 8 & 7) < 2 || (ctl >> 8 & 7) > 3 || (ctl & 15) < 2)
             continue;
         a = REG8(STOCK_CAN_MB(n) + 0x08);

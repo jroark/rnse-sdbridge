@@ -36,6 +36,8 @@ void btstart_init(const char *name, const struct btstart_wifi *wifi);
 /* The phone's session is up (1) or gone (0): no headset calls while
  * it is up. */
 void btstart_session(int up);
+/* The Bluetooth radio off (0) or on (1): btstart.c. */
+void btstart_radio(int on);
 
 /* For a status line: phones paired, AA starts done, the last message. */
 struct btstart_stats {

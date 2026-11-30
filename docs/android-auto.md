@@ -364,6 +364,19 @@ The stock software takes the disc for an update at every start (index
 0990: above any installed one) and starts the viewer, about as long
 after the start as it takes it to read a disc.
 
+- **Switched off by the knob (beside the stock software).** Standby
+  leaves the stock software and the viewer running and reading the
+  bridge, so the bridge does not take the unit for gone. The resident
+  reads the stock software's status message, 0x661, from the mailbox it
+  is sent from (first byte's low two bits: 3 on, 0 standby), and three
+  seconds into standby the viewer sends the phone the play key if its
+  sound was coming: on the bench 193 the track paused (2026-11-29). The
+  unit sends nothing on CAN after such a standby, switched on again or
+  not, so "on again" is never seen there: nothing waits for it (a first
+  version did, and Android Auto stood still until a restart), the
+  player is started again by hand, and a second standby is not seen.
+  Not tried: a standby with the player already paused, and a car, whose
+  bus stays up.
 - **The key out.**  Nothing in the viewer puts a unit to sleep.  Once
   the lock's message has come at all, the key out of the lock (0x271 bit
   0 clear, or the message gone) for ten seconds without a break ends

@@ -17,6 +17,7 @@ static const struct btstart_wifi *wifi;
 static uint8_t aa_record[200], hsp_record[150];
 static btstack_packet_callback_registration_t hci_cb;
 static btstack_timer_source_t retry;
+static int radio_asked;
 static uint16_t aa_cid;
 static int session_up, hsp_up, starts, powered;
 static unsigned last_id;
@@ -143,6 +144,7 @@ static void on_packet(uint8_t type, uint16_t channel, uint8_t *p, uint16_t n)
             gap_local_bd_addr(a);
             printf("bt: up, %s\n", bd_addr_to_str(a));
             powered = 1;
+            radio_asked = 0;
             connect_phones();
         }
         break;
@@ -264,12 +266,44 @@ void btstart_init(const char *name, const struct btstart_wifi *w)
  * session. */
 #define AGAIN_MS 3000
 
+/* The Bluetooth radio off, or on again.  An experiment (2026-11-29):
+ * the CYW43 carries Bluetooth over the same bus as Wi-Fi, and on a
+ * bench 193 that bus gave a frame wrong every few minutes of a session,
+ * at seconds of the clock five apart every time it was seen (18, 43,
+ * 43, 43).  With the radio off while the session runs over Wi-Fi,
+ * nothing of Bluetooth is on the bus.  On: the stack comes up and calls
+ * the phones as at the start. */
+void btstart_radio(int on)
+{
+    if (on) {
+        if (powered || radio_asked)
+            return;
+        radio_asked = 1;
+        printf("bt: the radio on again\n");
+        hci_power_control(HCI_POWER_ON);
+    } else if (powered) {
+        printf("bt: the radio off while the session runs (the CYW43's bus to Wi-Fi alone)\n");
+        powered = 0;
+        radio_asked = 0;
+        hsp_up = 0;
+        aa_cid = 0;
+        hci_power_control(HCI_POWER_OFF);
+    }
+}
+
 void btstart_session(int up)
 {
     int was = session_up;
     session_up = up;
     if (!was || up)
         return;
+    if (!powered) {
+        /* It was switched off for the session: on, and the stack's
+         * start calls the phones. */
+        printf("bt: the session ended\n");
+        btstart_radio(1);
+        return;
+    }
     printf("bt: the session ended: the AA channel and the headset link are closed, the phone called again in %u s\n",
         AGAIN_MS / 1000);
     if (aa_cid)
