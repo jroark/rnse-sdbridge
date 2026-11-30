@@ -892,7 +892,15 @@ static void watch_cyw43(void)
 static void watch_unit(void)
 {
     static uint32_t last_reads, read_at;
+    static int told_gone;
     uint32_t now = ms();
+    /* Back: said to the phone here, on this core, once the card's core
+     * has seen the read. */
+    if (unit_seen && told_gone) {
+        told_gone = 0;
+        if (link_pcb && feed.ses.state == AA_S_AUTHED)
+            aa_hu_unit(&feed.ses.hu, 1);
+    }
     if (reads != last_reads || !unit_seen) {
         last_reads = reads;
         read_at = now;
@@ -905,6 +913,10 @@ static void watch_unit(void)
     asked = 0;
     read_at = now;
     printf("the unit has read nothing for %u s: no unit, the phone's pictures are dropped until it reads again\n", UNIT_GONE_MS / 1000);
+    if (link_pcb && feed.ses.state == AA_S_AUTHED) {
+        aa_hu_unit(&feed.ses.hu, 0);
+        told_gone = 1;
+    }
 }
 
 static int listen_on(uint16_t port)

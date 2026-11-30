@@ -145,6 +145,8 @@ void aa_hu_video_ack(struct aa_hu *h);
  * screen for a while: a guess at what makes a phone send one, not
  * measured). */
 void aa_hu_ask_key_frame(struct aa_hu *h);
+/* The unit has stopped reading (0) or reads again (1): see aa_hu.c. */
+void aa_hu_unit(struct aa_hu *h, int there);
 
 /* Input for the phone, into out: a key (a code the input channel
  * declares, as aasdk's ButtonCode: 3 home, 4 back, 0x13-0x16 up, down,
