@@ -856,13 +856,14 @@ static err_t watched_out(struct netif *n, struct pbuf *p)
  * second after 19 minutes of a session, each with a length the chip's
  * status gave twice over, and dropping the frame as the patch does
  * brought nothing back: the phone could no longer join the access
- * point, and no send failed, so the board stood there.  Three of them
- * and it starts again at once.) */
+ * point, and no send failed, so the board stood there.  The next time
+ * it was one header, and the chip gave nothing after it either.  So
+ * the first of them starts the board again, once its lines are out.) */
 extern volatile uint32_t cyw43_hdr_mismatches;
 
 static void watch_cyw43(void)
 {
-    if (cyw43_hdr_mismatches >= 3) {
+    if (cyw43_hdr_mismatches >= 1) {
         printf("the CYW43's bus has lost its place (%lu headers that were none): the board starts again\n", (unsigned long)cyw43_hdr_mismatches);
         busy_wait_ms(200); /* (the lines out) */
         watchdog_reboot(0, 0, 0);

@@ -11,7 +11,7 @@ status gave twice, and nothing came back.  Against pico-sdk's
 lib/cyw43-driver at c1075d4: git apply from that directory.
 
 diff --git a/src/cyw43_ll.c b/src/cyw43_ll.c
-index 033eec2..0ce7239 100644
+index 033eec2..ffdd2f8 100644
 --- a/src/cyw43_ll.c
 +++ b/src/cyw43_ll.c
 @@ -285,6 +285,10 @@ static void cyw43_xxd(size_t len, const uint8_t *buf) {
@@ -43,7 +43,7 @@ index 033eec2..0ce7239 100644
      }
      CYW43_VDEBUG("bus_gspi_status 0x%x 0x%x\n", bus_gspi_status, bus_gspi_status >> 9);
      if (bus_gspi_status == 0xFFFFFFFF) {
-@@ -1141,7 +1150,23 @@ static int cyw43_ll_sdpcm_poll_device(cyw43_int_t *self, size_t *len, uint8_t **
+@@ -1141,7 +1150,34 @@ static int cyw43_ll_sdpcm_poll_device(cyw43_int_t *self, size_t *len, uint8_t **
      }
      self->had_successful_packet = true;
      if ((hdr[0] ^ hdr[1]) != 0xffff) {
@@ -54,11 +54,22 @@ index 033eec2..0ce7239 100644
 +        // word), the status once more, and how the bytes read begin.
 +        if (cyw43_hdr_mismatches++ == 0) {
 +            const uint8_t *q = (const uint8_t *)self->spid_buf;
-+            CYW43_WARN("  bus: test %08x control %08x status %08x; read: %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x\n",
++            CYW43_WARN("  bus: test %08x control %08x status %08x\n",
 +                (unsigned)cyw43_read_reg_u32(self, BUS_FUNCTION, SPI_READ_TEST_REGISTER),
 +                (unsigned)cyw43_read_reg_u32(self, BUS_FUNCTION, SPI_BUS_CONTROL),
-+                (unsigned)cyw43_read_reg_u32(self, BUS_FUNCTION, SPI_STATUS_REGISTER),
-+                q[0], q[1], q[2], q[3], q[4], q[5], q[6], q[7], q[8], q[9], q[10], q[11], q[12], q[13], q[14], q[15]);
++                (unsigned)cyw43_read_reg_u32(self, BUS_FUNCTION, SPI_STATUS_REGISTER));
++            // The frame as it was read: its first 48 bytes and its last 16.
++            for (unsigned at = 0; at < 48 && at + 16 <= ((bytes_pending + 15) & ~15u); at += 16) {
++                CYW43_WARN("  read %4u: %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x\n", at,
++                    q[at], q[at + 1], q[at + 2], q[at + 3], q[at + 4], q[at + 5], q[at + 6], q[at + 7],
++                    q[at + 8], q[at + 9], q[at + 10], q[at + 11], q[at + 12], q[at + 13], q[at + 14], q[at + 15]);
++            }
++            if (bytes_pending >= 64) {
++                unsigned at = (bytes_pending - 16) & ~3u;
++                CYW43_WARN("  read %4u: %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x\n", at,
++                    q[at], q[at + 1], q[at + 2], q[at + 3], q[at + 4], q[at + 5], q[at + 6], q[at + 7],
++                    q[at + 8], q[at + 9], q[at + 10], q[at + 11], q[at + 12], q[at + 13], q[at + 14], q[at + 15]);
++            }
 +        }
 +        // What was read is not a frame from its start: have the chip drop
 +        // what it holds of F2 and begin at a frame again (as for an
