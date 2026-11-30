@@ -46,8 +46,10 @@ The card's three lines are the same GPIOs as the RP2040's (`docs/sdbridge.md`, "
 **Power**
 
 - **On the desk:** use the USB-C port, with the slot's VDD **not connected**, as with the RP2040.
-- **In the car:** the S3 ran from the slot's 3.3 V. If this board does the same, feed the slot's 3.3 V into the board's **3V3** pin, tie **3V3_En** to GND so the board's own regulator (ME6217, from VSYS) is off, and leave USB unplugged. Two supplies tied together fight.
-- **Current:** measure it with Wi-Fi and Bluetooth up before the car. The CYW43's transmit peaks are a few hundred mA.
+- **From the slot:** the slot's 3.3 V (contact 4) into the board's **3V3(OUT)**, pin 36, with **3V3_EN**, pin 37, tied to GND, pin 38, beside it, so that the board's own regulator is off. The board then runs only while the unit powers the slot. USB may stay plugged in, carrying the log and the flashing alone, both only with the unit on. To run the board on the desk again, take the tie off. (Without the tie, the slot and USB must never both be connected: two supplies tied together fight.)
+  - Done on the bench 193, 2026-11-29: two sessions of six minutes, the picture at 24 to 31 a second with sound, the board never starting again, no card errors and no fault of the radio.
+  - **Not measured:** the current, and what the slot can give. The CYW43's transmit peaks are a few hundred mA; a capacitor of 100 µF or more across 3V3 and GND at the board is a cheap guard. The feeding of 3V3(OUT) with the regulator off is the Pico's usual way; this board's schematic was not read.
+  - A unit that loses its power asks for its PIN when it is back, and keeps the amplifier quiet until it has it: no sound in Android Auto until then.
 
 ## Building and flashing
 
