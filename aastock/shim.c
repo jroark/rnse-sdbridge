@@ -193,6 +193,8 @@ static volatile u32 answered_at, failing_since;
  * viewer has not asked for a while, with pictures to decode (on a bench
  * 193 it decoded for nine seconds on end, 2026-11-29, and was taken for
  * lost). */
+static void aa_standby_wait(void);    /* below: the unit switched off */
+
 static void answered(int r)
 {
     if (!r) {
@@ -206,6 +208,7 @@ static void answered(int r)
 int sdhi_read(u32 sector, void *buf)
 {
     int r;
+    aa_standby_wait();
     if (slot < 0 || host_take(0))
         return -1;
     r = kit_sdhi_read(sector, buf);
@@ -217,6 +220,7 @@ int sdhi_read(u32 sector, void *buf)
 int sdhi_read_multi(u32 sector, u32 count, void *buf)
 {
     int r;
+    aa_standby_wait();
     if (slot < 0 || host_take(0))
         return -1;
     r = kit_sdhi_read_multi(sector, count, buf);
@@ -258,12 +262,61 @@ void car_init(void) {}
 static volatile u8 wheel_now[2], wheel_given[2], wheel_39;
 static volatile u32 wheel_seen;
 
+/* The unit switched off by its knob (standby: the screen dark, the
+ * amplifier quiet, the stock software and this program running on).
+ * The stock software says how it stands in its status message, 0x661,
+ * once a second: the low two bits of its first byte are 3 while the
+ * unit is on (83 or a3 on a bench 193 and in the emulator), 0 in
+ * standby (80), 1 and 2 on the way.  Read like the wheel's message,
+ * from the mailbox it is sent from.  In standby the viewer reads the
+ * bridge no more (aa_standby_wait, from its reads below): the bridge
+ * then takes the unit for gone, as when it sleeps, and has the phone
+ * pause; back on, the reads go on and the phone plays again.  Only once
+ * the unit has been seen on, and after two seconds of not being: a
+ * unit whose message never says 3 is never taken for off.
+ * (NOT YET TRIED: the emulator has no knob to switch the unit off.) */
+static volatile u32 unit_on_seen, unit_on_at;
+
+static void standby_look(u32 n, u16 id)
+{
+    if ((id >> 2 & 0x7ff) != 0x661)
+        return;
+    if ((REG8(STOCK_CAN_MB(n) + 0x08) & 3) == 3 && (REG8(STOCK_CAN_MB(n) + 0x08) & 3) == 3) {
+        unit_on_seen = 1;
+        unit_on_at = aa_millis();
+    }
+}
+
+int aa_standby(void)
+{
+    return unit_on_seen && aa_millis() - unit_on_at > 3000;
+}
+
+static void aa_standby_wait(void)
+{
+    static int said;
+    while (aa_standby()) {
+        if (!said) {
+            said = 1;
+            say("aastock: the unit is off (its status message): the bridge is left unread until it is on\n", 0, 0);
+            box_event(19, 0);
+        }
+        aa_sleep(100);
+    }
+    if (said) {
+        said = 0;
+        say("aastock: the unit is on again\n", 0, 0);
+        box_event(19, 1);
+    }
+}
+
 void aa_wheel_tick(void)
 {
     u32 n;
     for (n = 0; n < 32; n++) {
         u16 id = REG16(STOCK_CAN_MB(n)), ctl = REG16(STOCK_CAN_MB(n) + 0x10);
         u8 a, b;
+        standby_look(n, id);
         if ((id >> 2 & 0x7ff) != 0x5c3 || (ctl >> 8 & 7) < 2 || (ctl >> 8 & 7) > 3 || (ctl & 15) < 2)
             continue;
         a = REG8(STOCK_CAN_MB(n) + 0x08);
