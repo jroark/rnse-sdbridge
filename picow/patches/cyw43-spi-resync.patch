@@ -1,0 +1,42 @@
+A proposal, not applied by any build and not yet run on a board (2026-11-29):
+for the CYW43 that stops answering in a slot of the 193 (docs/picow.md,
+"hdr mismatch", then STALL for good).  The gSPI status is read twice and
+must agree before its length is trusted, and on a header that is not one
+the chip is told to drop what it holds of F2 (SPI_FRAME_CONTROL bit 0), as
+the driver already does for an underflow.  Against pico-sdk's
+lib/cyw43-driver at c1075d4: git apply from that directory.
+
+--- a/src/cyw43_ll.c	2026-11-29 17:01:01
++++ b/src/cyw43_ll.c	2026-11-29 17:01:01
+@@ -1098,11 +1098,16 @@
+     #define GSPI_PACKET_OVERHEAD 8
+     uint32_t bus_gspi_status = 0;
+ 
++    // The status twice, and the same both times: its length field says
++    // how much of F2 to read, and one bit wrong in it leaves the rest of a
++    // frame in the FIFO, after which no header is where it is looked for
++    // ("hdr mismatch" for good, the transmit credits never updated again).
+     for (int i = 0; i < 1000; ++i) {
+         bus_gspi_status = cyw43_read_reg_u32(self, BUS_FUNCTION, SPI_STATUS_REGISTER);
+-        if (bus_gspi_status != 0xFFFFFFFF) {
++        if (bus_gspi_status != 0xFFFFFFFF && bus_gspi_status == cyw43_read_reg_u32(self, BUS_FUNCTION, SPI_STATUS_REGISTER)) {
+             break;
+         }
++        bus_gspi_status = 0xFFFFFFFF;
+     }
+     CYW43_VDEBUG("bus_gspi_status 0x%x 0x%x\n", bus_gspi_status, bus_gspi_status >> 9);
+     if (bus_gspi_status == 0xFFFFFFFF) {
+@@ -1141,7 +1146,12 @@
+     }
+     self->had_successful_packet = true;
+     if ((hdr[0] ^ hdr[1]) != 0xffff) {
+-        CYW43_WARN("error: hdr mismatch %04x ^ %04x\n", hdr[0], hdr[1]);
++        CYW43_WARN("error: hdr mismatch %04x ^ %04x (status %08x, %u bytes)\n", hdr[0], hdr[1], (unsigned)bus_gspi_status, (unsigned)bytes_pending);
++        // What was read is not a frame from its start: have the chip drop
++        // what it holds of F2 and begin at a frame again (as for an
++        // underflow above; whd_bus_spi_read_frame does the same).
++        cyw43_write_reg_u8(self, BACKPLANE_FUNCTION, SPI_FRAME_CONTROL, (1 << 0));
++        self->had_successful_packet = false;
+         return -1;
+     }
+     return sdpcm_process_rx_packet(self, self->spid_buf, len, buf);
