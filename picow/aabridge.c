@@ -851,8 +851,24 @@ static err_t watched_out(struct netif *n, struct pbuf *p)
     return e;
 }
 
+/* (With picow/patches/cyw43-spi-resync.patch the driver counts the
+ * headers that were none.  On the bench 193, 2026-11-29, six came in a
+ * second after 19 minutes of a session, each with a length the chip's
+ * status gave twice over, and dropping the frame as the patch does
+ * brought nothing back: the phone could no longer join the access
+ * point, and no send failed, so the board stood there.  Three of them
+ * and it starts again at once.) */
+extern volatile uint32_t cyw43_hdr_mismatches;
+
 static void watch_cyw43(void)
 {
+    if (cyw43_hdr_mismatches >= 3) {
+        printf("the CYW43's bus has lost its place (%lu headers that were none): the board starts again\n", (unsigned long)cyw43_hdr_mismatches);
+        busy_wait_ms(200); /* (the lines out) */
+        watchdog_reboot(0, 0, 0);
+        for (;;)
+            tight_loop_contents();
+    }
     if (!out_fail_since || ms() - out_fail_since < 3000)
         return;
     printf("the CYW43 has stopped answering (%lu sends failed): the board starts again\n", (unsigned long)out_fails);
