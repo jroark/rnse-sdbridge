@@ -1188,8 +1188,11 @@ static struct source sources[3] = {
 /* A block's samples (16-bit, little-endian) into its source's FIFO. */
 static u32 sound_block_frames = AALINK_PAYLOAD / 4;
 
+static u32 sound_heard;               /* when the phone's sound last came */
+
 static void sound_put(int type, const u8 *p, u32 n)
 {
+    sound_heard = millis();
     struct source *f = &sources[type - AALINK_SOUND_MEDIA];
     if (type == AALINK_SOUND_MEDIA)
         sound_block_frames = AALINK_PAYLOAD / 4;
@@ -1224,6 +1227,7 @@ static struct {
 
 static void sound_put_adpcm(int type, u16 flags, const u8 *p, u32 n)
 {
+    sound_heard = millis();
     int k = type - AALINK_SOUND_MEDIA_ADPCM, c;
     struct source *f = &sources[k];
     u32 i;
@@ -2088,6 +2092,25 @@ static void inputs(void)
         }
         held = now;
     }
+#ifdef AA_STOCK
+    /* Beside the stock software: the unit switched off by its knob
+     * (aastock/shim.c, aa_standby).  The phone is asked to pause if its
+     * sound was coming, with the play key, the one it has for it here;
+     * and to play again should the unit ever say it is on. */
+    {
+        extern int aa_standby(void);
+        static int stood, paused;
+        int s = aa_standby();
+        if (s != stood && link_up && !dead) {
+            stood = s;
+            if (s ? millis() - sound_heard < 3000 : paused) {
+                send_input(AALINK_KEY_PLAY << 1 | 1);
+                send_input(AALINK_KEY_PLAY << 1);
+                paused = s;
+            }
+        }
+    }
+#endif
     /* The volume knob: the unit's amplifier, as everywhere. */
     if (v) {
         volume += v;
