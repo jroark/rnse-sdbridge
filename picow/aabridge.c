@@ -892,15 +892,25 @@ static void watch_cyw43(void)
 #define UNIT_GONE_MS 3000
 static void watch_unit(void)
 {
-    static uint32_t last_reads, read_at;
-    static int told_gone;
+    static uint32_t last_reads, read_at, heard_at;
+    static uint64_t heard;
+    static int told_gone, playing, paused;
     uint32_t now = ms();
+    /* Whether the phone plays: its sound came in within the last second. */
+    if (now - heard_at >= 1000) {
+        playing = feed.ses.hu.audio_bytes != heard;
+        heard = feed.ses.hu.audio_bytes;
+        heard_at = now;
+    }
     /* Back: said to the phone here, on this core, once the card's core
      * has seen the read. */
     if (unit_seen && told_gone) {
         told_gone = 0;
-        if (link_pcb && feed.ses.state == AA_S_AUTHED)
-            aa_hu_unit(&feed.ses.hu, 1);
+        if (link_pcb && feed.ses.state == AA_S_AUTHED) {
+            aa_hu_unit(&feed.ses.hu, time_us_64(), 1, paused);
+            aa_session_flush(&feed.ses);
+        }
+        paused = 0;
     }
     if (reads != last_reads || !unit_seen) {
         last_reads = reads;
@@ -915,7 +925,9 @@ static void watch_unit(void)
     read_at = now;
     printf("the unit has read nothing for %u s: no unit, the phone's pictures are dropped until it reads again\n", UNIT_GONE_MS / 1000);
     if (link_pcb && feed.ses.state == AA_S_AUTHED) {
-        aa_hu_unit(&feed.ses.hu, 0);
+        paused = playing;
+        aa_hu_unit(&feed.ses.hu, time_us_64(), 0, paused);
+        aa_session_flush(&feed.ses);
         told_gone = 1;
     }
 }
