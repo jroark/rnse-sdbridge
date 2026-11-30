@@ -419,6 +419,58 @@ fn the_phone_s_sound_beside_the_stock_software() {
     assert!(!text.contains("malloc error"), "{}", text);
 }
 
+/// The steering wheel's keys with Android Auto in front: the car's
+/// message 0x5C3, which the stock software takes with its own mailbox,
+/// read where that mailbox has it and sent to the phone; nothing of it
+/// while the stock software's screens are in front.
+#[test]
+fn the_steering_wheel_s_keys_beside_the_stock_software() {
+    use rnse::dev::hcan::Frame;
+    let Some(image) = disc() else { return };
+    if !fw::load_variants(&image).unwrap().iter().any(|v| v.name == "V575" && v.module("OSM").is_some_and(|m| m.version == "V57510AA" || m.version == "V5751050")) {
+        return;
+    }
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let Some(program) = build_as(true) else { return };
+    let Some(card) = card(&root.join("tests/data/margin.264")) else { return };
+    let mut m = started(&image, &program, Some(card));
+    m.cpu.io.navi.as_mut().unwrap().sdhi.undetected[0] = true;
+    let ms = m.cycles_per_ms();
+    for _ in 0..600 {
+        if console(&m).contains("aastock: Android Auto in front") {
+            break;
+        }
+        assert_eq!(m.run(100 * ms), Stop::Budget, "{:?}: {}", m.cpu.fault, console(&m));
+    }
+    assert_eq!(m.run(25_000 * ms), Stop::Budget, "{:?}", m.cpu.fault);
+    let keys = |m: &Machine, from: usize| -> Vec<u32> {
+        String::from_utf8_lossy(&m.console[from..]).lines().filter_map(|l| l.split("aaviewer: input ").nth(1))
+            .map(|c| u32::from_str_radix(c.trim(), 16).unwrap() & 0x3ff).filter(|w| w & 0x300 == 0).collect()
+    };
+    let at = m.console.len();
+    // Seek up (the faceplate's NEXT), let go; the thumbwheel's next
+    // track; the voice key of the other set.
+    for frame in [[0x39u8, 0x04], [0x39, 0x00], [0x39, 0x0b], [0x39, 0x00], [0x3a, 0x1a], [0x3a, 0x00]] {
+        m.can_send_cyclic(Frame::new(0x5c3, &frame), 100);
+        assert_eq!(m.run(400 * ms), Stop::Budget, "{:?}: {}", m.cpu.fault, console(&m));
+    }
+    assert_eq!(m.run(500 * ms), Stop::Budget);
+    let got = keys(&m, at);
+    assert_eq!(got.len(), 6, "three keys down and up: {:x?}: {}", got, console(&m));
+    assert!(got.chunks(2).all(|c| c[0] == (c[1] | 1) && c[1] & 1 == 0), "{:x?}", got);
+    assert_eq!(got[0], got[2], "seek up and the thumbwheel's next are the same key for the phone: {:x?}", got);
+    assert_ne!(got[4], got[0], "the voice key is another: {:x?}", got);
+    // With the stock software's screens in front the wheel is its own.
+    press(&mut m, "MEDIA", 1_700);
+    assert_eq!(m.run(2_000 * ms), Stop::Budget, "{:?}", m.cpu.fault);
+    let at = m.console.len();
+    for frame in [[0x39u8, 0x0b], [0x39, 0x00]] {
+        m.can_send_cyclic(Frame::new(0x5c3, &frame), 100);
+        assert_eq!(m.run(400 * ms), Stop::Budget, "{:?}", m.cpu.fault);
+    }
+    assert!(keys(&m, at).is_empty(), "a key for the phone with the stock screens in front: {:x?}", keys(&m, at));
+}
+
 /// The SD host shared.  A card with an MP3 file in one slot is the
 /// stock software's, the bridge wired to the other is ours, and both
 /// are behind one host: the stock software plays the file (the two

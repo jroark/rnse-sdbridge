@@ -78,11 +78,34 @@ void screen_blit(int x, int y, int w, int h, const u8 *pixels, int pitch)
 /* The faceplate, as main.c has it while Android Auto is in front. */
 void panel_init(void) {}
 void panel_attach(void) {}
-void panel_service(void) {}
+void (*panel_service_hook)(void);
+void panel_service(void)
+{
+    if (panel_service_hook)
+        panel_service_hook();       /* the viewer's look at the car's bus: the steering wheel below */
+}
 u32 panel_overruns;          /* the stock software's port: none of ours */
 int panel_online(void) { return 1; }
-int panel_key(int key) { return aa_key(key); }
-int panel_pressed(int key) { return aa_key_pressed(key); }
+int car_wheel(void);
+static int wheel_is(int key)
+{
+    /* The wheel's seek keys (39 04 and 05: the kit's docs/car-bus.md) as
+     * the faceplate's NEXT and PREV, as the kit has them. */
+    int w = car_wheel();
+    return (key == KEY_NEXT && w == 0x04) || (key == KEY_PREV && w == 0x05);
+}
+int panel_key(int key) { return aa_key(key) || wheel_is(key); }
+int panel_pressed(int key)
+{
+    static u8 was[2];
+    int i = key == KEY_NEXT ? 0 : key == KEY_PREV ? 1 : -1, now, edge = 0;
+    if (i >= 0) {
+        now = wheel_is(key);
+        edge = now && !was[i];
+        was[i] = (u8)now;
+    }
+    return aa_key_pressed(key) || edge;
+}
 int panel_knob(int knob) { return knob == KNOB_SELECT ? aa_knob_take() : 0; }
 int panel_return_short(void) { return 0; }
 int panel_return_held(void) { return 0; }
@@ -217,15 +240,77 @@ int cd_read(u32 sector, u32 count, void *buf) { (void)sector; (void)count; (void
 void car_init(void) {}
 /* No frames of the car's yet: the viewer's own reading of them
  * (car_poll_viewer, its panel_service_hook) finds none. */
-void (*panel_service_hook)(void);
-int can_receive(u16 *id, u8 *data) { (void)id; (void)data; return -1; }
+/* The steering wheel's keys.  The car says which is held in its
+ * message 0x5C3 (39 KK, or 3A KK from the other set of keys; KK 0 for
+ * none: the kit's docs/car-bus.md), and the CAN controller is the stock
+ * software's, which takes that message itself (its mailbox for 0x500 to
+ * 0x5FF, with others).  So nothing is received here: the tick looks at
+ * the controller's mailboxes that receive, and where one holds a frame
+ * of 0x5C3 (the controller puts the identifier it took there) its two
+ * bytes are the wheel's state.  A mailbox of this program's own for the
+ * identifier might take the frame from the stock software's instead of
+ * beside it.  The viewer gets a change of them as a frame received
+ * (can_receive: its car_poll_viewer has the 3A set from that) and the
+ * 39 set's key from car_wheel, only while Android Auto is in front.
+ * (In the emulator; no car has sent it this yet.) */
+#define STOCK_CAN 0xffdf0000u
+#define STOCK_CAN_MB(n) (STOCK_CAN + 0x100 + 0x20 * (n))
+static volatile u8 wheel_now[2], wheel_given[2], wheel_39;
+static volatile u32 wheel_seen;
+
+void aa_wheel_tick(void)
+{
+    u32 n;
+    for (n = 0; n < 32; n++) {
+        u16 id = REG16(STOCK_CAN_MB(n)), ctl = REG16(STOCK_CAN_MB(n) + 0x10);
+        u8 a, b;
+        if ((id >> 2 & 0x7ff) != 0x5c3 || (ctl >> 8 & 7) < 2 || (ctl >> 8 & 7) > 3 || (ctl & 15) < 2)
+            continue;
+        a = REG8(STOCK_CAN_MB(n) + 0x08);
+        b = REG8(STOCK_CAN_MB(n) + 0x09);
+        /* (The same twice running, and still that identifier: not a
+         * frame half taken.) */
+        if (a != REG8(STOCK_CAN_MB(n) + 0x08) || b != REG8(STOCK_CAN_MB(n) + 0x09) || (REG16(STOCK_CAN_MB(n)) >> 2 & 0x7ff) != 0x5c3)
+            continue;
+        wheel_now[0] = a;
+        wheel_now[1] = b;
+        wheel_seen = aa_millis() | 1;
+        return;
+    }
+    /* Not seen for two seconds with a key held: let go. */
+    if (wheel_now[1] && wheel_seen && aa_millis() - wheel_seen > 2000)
+        wheel_now[1] = 0;
+}
+
+int can_receive(u16 *id, u8 *data)
+{
+    u8 a = wheel_now[0], b = wheel_now[1];
+    if (!beside_front())
+        b = 0;
+    if (!wheel_seen || (a == wheel_given[0] && b == wheel_given[1]))
+        return -1;
+    wheel_given[0] = a;
+    wheel_given[1] = b;
+    *id = 0x5c3;
+    data[0] = a;
+    data[1] = b;
+    return 2;
+}
+
 void car_poll(void) {}
-int car_frame(u16 id, const u8 *data, int len) { (void)id; (void)data; (void)len; return 0; }
+
+int car_frame(u16 id, const u8 *data, int len)
+{
+    if (id != 0x5c3 || len < 2)
+        return 0;
+    wheel_39 = data[0] == 0x39 ? data[1] : 0;
+    return 1;
+}
 /* The viewer's way out with the key out (key_off_check, which is not
  * compiled to act here: the stock software sees the key itself). */
 void restart(void) { for (;;) aa_sleep(1000); }
 int car_ignition(void) { return 1; }
-int car_wheel(void) { return 0; }
+int car_wheel(void) { return beside_front() ? wheel_39 : 0; }
 u32 can_lost(void) { return 0; }
 void canload_init(void *buffer, u32 max) { (void)buffer; (void)max; }
 int canload_frame(u16 id, const u8 *data, int len) { (void)id; (void)data; (void)len; return 0; }
