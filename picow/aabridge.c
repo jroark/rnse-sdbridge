@@ -1014,6 +1014,12 @@ static void core1(void)
         stats();
         watch_cyw43();
         watch_unit();
+#ifndef PICOAA_BT_STAYS
+        /* (The experiment of btstart_radio: off once a session has run
+         * for fifteen seconds.) */
+        if (link_pcb && feed.ses.state == AA_S_AUTHED && link_us(NULL) - feed.ses.t_auth > 15000000)
+            btstart_radio(0);
+#endif
         led();
     }
 }
