@@ -3,29 +3,44 @@
 
     find.py KNOWN-OSM.BIN OTHER-OSM.BIN
 
-Both as `rnse extract` writes them.  KNOWN is the build the addresses
-below were found in (V57510AA, in the emulator); each routine is looked
+Both as `rnse extract` writes them.  KNOWN is the OS module of the build
+whose addresses are in builds/V5751050.h (found in the emulator and on a
+bench unit); each routine is looked
 for in OTHER by its first instructions, with what an instruction says
 of distances and of the literal pool left out, and has to be found
 exactly once.  A word of data is found through the routines: the table
 of the faceplate driver's routines by the two that stand in it, the SD
 driver's state by its place in the literal pools of routines that are
-found.  Prints a C initialiser for aastock's `builds`.
+found.  Prints a header for aastock/builds/ (build.sh's STOCK).
 """
 import struct
 import sys
 
 BASE = 0x80400200
+import os
+import re
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+def known_build(name='V5751050'):
+    """The addresses of builds/<name>.h."""
+    text = open(os.path.join(HERE, '..', 'builds', name + '.h')).read()
+    return {m.group(1): int(m.group(2), 16) for m in re.finditer(r'#define S_(\w+) (0x[0-9a-f]+)', text)}
+
+
+K = known_build()
 KNOWN = {
-    'printf': 0x8067b886,
-    'sd_read': 0x80653598,
-    'sd_lock': 0x80653b44,
-    'sd_unlock': 0x80653b10,
-    'key_report': 0x805fb0cc,
-    'knob_report': 0x805fb148,
+    'printf': K['PRINTF'],
+    'sd_read': K['SD_READ'],
+    'sd_unlock': K['SD_UNLOCK'],
+    'sd_lock': K['SD_LOCK'],
+    'key_report': K['KEY_REPORT'],
+    'knob_report': K['KNOB_REPORT'],
+    'radio_send': K['RADIO_SEND'],
 }
-KNOWN_TABLE = 0x8054ea10        # key_report's word in the driver's table, knob_report's behind it
-KNOWN_SD = 0x8ead1118           # the SD driver's state
+KNOWN_TABLE = K['KEY_TABLE']    # key_report's word in the driver's table, knob_report's behind it
+KNOWN_SD = K['SD']              # the SD driver's state
+KNOWN_AMP = K['AMP']            # the amplifier's source and volume
 WORDS = 40
 
 
@@ -66,11 +81,30 @@ def main():
     version = other[6:14].decode()
     out = {}
     for name, addr in KNOWN.items():
-        words = WORDS
-        hits = find(known, other, addr, words)
-        while len(hits) > 1 and words < 200:
-            words += 20
-            hits = find(known, other, addr, words)
+        if name == 'printf':
+            # Three routines of the same beginning 0x24 apart, the C
+            # library's, of which printf is the last (as rnse's
+            # Machine::find_printf): a longer piece of it runs into its
+            # literals, which are addresses.
+            starts = find(known, other, addr, 10)
+            hits = [c for a, b, c in zip(starts, starts[1:], starts[2:]) if b == a + 0x24 and c == b + 0x24]
+            hits = hits[-1:]
+        else:
+            # As long a piece as is found exactly once: a short routine's
+            # literals (addresses, other in another build) are within
+            # forty words of its start.
+            hits = []
+            for words in (WORDS, 60, 80, 120, 30, 24, 18, 14):
+                hits = find(known, other, addr, words)
+                if len(hits) == 1:
+                    break
+                # Several: the one as far from a routine already found
+                # as it is in the known build (the same driver's, a few
+                # instructions away).
+                near = [h for h in hits if any(abs(KNOWN[n] - addr) < 0x400 and h - out[n] == addr - KNOWN[n] for n in out)]
+                if len(near) == 1:
+                    hits = near
+                    break
         if len(hits) != 1:
             sys.exit('%s: found %d times in %s' % (name, len(hits), version))
         out[name] = hits[0]
@@ -81,21 +115,35 @@ def main():
         sys.exit('the table of the faceplate driver: found %d times' % len(at))
     out['table'] = BASE + at[0]
     assert known[KNOWN_TABLE - BASE:KNOWN_TABLE - BASE + 8] == struct.pack('>II', KNOWN['key_report'], KNOWN['knob_report'])
-    # The SD driver's state: the literal in several routines' pools, each
+    # A word of data, by the literal in several routines' pools, each
     # found by the instructions before its pool.
-    refs = [BASE + i for i in range(0, len(known) - 4, 4) if struct.unpack_from('>I', known, i)[0] == KNOWN_SD]
-    found = {}
-    for ref in refs[:12]:
-        hits = find(known, other, ref - 96, 44)
-        if len(hits) == 1:
-            value = struct.unpack_from('>I', other, hits[0] + 96 - BASE)[0]
-            found[value] = found.get(value, 0) + 1
-    if len(found) != 1 or sum(found.values()) < 3:
-        sys.exit('the SD driver\'s state: %s' % sorted((hex(k), n) for k, n in found.items()))
-    out['sd'] = next(iter(found))
-    print('    /* %s (aastock/find/find.py) */' % version)
-    print('    { "%s", 0x%08x, 0x%08x, 0x%08x, 0x%08x, 0x%08x, 0x%08x, 0x%08x, 0x%08x },' % (
-        version, out['printf'], out['sd_read'], out['sd_lock'], out['sd_unlock'], out['sd'], out['key_report'], out['knob_report'], out['table']))
+    def literal(name, value):
+        refs = [BASE + i for i in range(0, len(known) - 4, 4) if struct.unpack_from('>I', known, i)[0] == value]
+        found = {}
+        for ref in refs[:16]:
+            hits = find(known, other, ref - 96, 44)
+            if len(hits) == 1:
+                v = struct.unpack_from('>I', other, hits[0] + 96 - BASE)[0]
+                found[v] = found.get(v, 0) + 1
+        if len(found) != 1:
+            sys.exit('%s: %s' % (name, sorted((hex(k), n) for k, n in found.items())))
+        return next(iter(found))
+    out['sd'] = literal("the SD driver's state", KNOWN_SD)
+    out['amp'] = literal("the amplifier's source", KNOWN_AMP)
+    print("""/* The stock software %s: where it has what aastock uses of it, found
+ * by aastock/find/find.py from the places of V575 1050 (builds/V5751050.h). */
+#define S_OS "%s"
+#define S_PRINTF 0x%08x
+#define S_SD_READ 0x%08x
+#define S_SD_LOCK 0x%08x
+#define S_SD_UNLOCK 0x%08x
+#define S_SD 0x%08x
+#define S_KEY_REPORT 0x%08x
+#define S_KNOB_REPORT 0x%08x
+#define S_KEY_TABLE 0x%08x
+#define S_RADIO_SEND 0x%08x
+#define S_AMP 0x%08x""" % (version, version, out['printf'], out['sd_read'], out['sd_lock'], out['sd_unlock'], out['sd'],
+                           out['key_report'], out['knob_report'], out['table'], out['radio_send'], out['amp']))
 
 
 main()

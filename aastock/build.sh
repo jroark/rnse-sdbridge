@@ -18,7 +18,11 @@ RAM=${RAM:-0x0cb00000}        # above where the boot ROM's pool stands behind AP
 RAMSIZE=${RAMSIZE:-0x600000}  # taken from what becomes the stock OS's heap
 viewer=${1:-${RNSE_SDK:-../../rnse-sdk}/out/aaviewer-193.bin}
 mkdir -p out
-cflags="-g -mb -m4-nofpu -Os -ffreestanding -fno-builtin -fno-pic -fno-stack-protector -ffunction-sections -fdata-sections -Wall -Wextra $EXTRA_CFLAGS"
+# The stock software the program is for: a header of builds/ (STOCK,
+# the OS module's version; find/find.py writes one for another build).
+STOCK=${STOCK:-V5751050}
+[ -f "builds/$STOCK.h" ] || { echo "no builds/$STOCK.h: aastock/find/find.py makes one from the build's OSM.BIN" >&2; exit 1; }
+cflags="-g -mb -m4-nofpu -Os -ffreestanding -fno-builtin -fno-pic -fno-stack-protector -ffunction-sections -fdata-sections -Wall -Wextra -include $(pwd)/builds/$STOCK.h $EXTRA_CFLAGS"
 if [ -n "$DIAG" ]; then
     # The diagnostic resident alone (diag.c): out/aadiag.bin.
     RAMSIZE=${DIAG_RAMSIZE:-0x10000}

@@ -25,8 +25,8 @@
         ! (Through aa_key_pin and aa_knob_pin below, which are at the
         ! same two addresses in every build: a build can take another's
         ! place behind APFM with these words as they are.)
-        .long   0x8054ea10, 0x805fb0cc, aa_key_pin
-        .long   0x8054ea14, 0x805fb148, aa_knob_pin
+        .long   S_KEY_TABLE, S_KEY_REPORT, aa_key_pin
+        .long   S_KEY_TABLE + 4, S_KNOB_REPORT, aa_knob_pin
 
 ! The two routines the stock software's table names, at addresses of
 ! their own (link.ld: 0x3ec and 0x4ec from the program's start, where
@@ -40,7 +40,7 @@ aa_key_pin:
          nop
         .align  2
 #ifdef AA_PINS_STOCK                    /* a trial: the pins into the stock routines */
-1:      .long   0x805fb0cc
+1:      .long   S_KEY_REPORT
 #else
 1:      .long   aa_key_report
 #endif
@@ -53,7 +53,7 @@ aa_knob_pin:
          nop
         .align  2
 #ifdef AA_PINS_STOCK                    /* a trial: the pins into the stock routines */
-1:      .long   0x805fb148
+1:      .long   S_KNOB_REPORT
 #else
 1:      .long   aa_knob_report
 #endif

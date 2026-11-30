@@ -36,16 +36,16 @@ struct build {
     u32 key_report, knob_report;    /* the faceplate driver's routines */
     u32 table;                      /* their words in its table (start.S patches them) */
 };
+/* The build this program is made for (build.sh's STOCK: its header of
+ * aastock/builds/, which start.S and shim.c have their constants of
+ * too), and one more with everything in the same places, if there is. */
 static const struct build builds[] = {
-    /* V57510AA (aastock/find/find.py) */
-    { "V57510AA", 0x8067b886, 0x80653598, 0x80653b44, 0x80653b10, 0x8ead1118, 0x805fb0cc, 0x805fb148, 0x8054ea10 },
-    /* V5751050 (aastock/find/find.py): the same places */
-    { "V5751050", 0x8067b886, 0x80653598, 0x80653b44, 0x80653b10, 0x8ead1118, 0x805fb0cc, 0x805fb148, 0x8054ea10 },
+    { S_OS, S_PRINTF, S_SD_READ, S_SD_LOCK, S_SD_UNLOCK, S_SD, S_KEY_REPORT, S_KNOB_REPORT, S_KEY_TABLE },
+#ifdef S_OS_ALSO
+    { S_OS_ALSO, S_PRINTF, S_SD_READ, S_SD_LOCK, S_SD_UNLOCK, S_SD, S_KEY_REPORT, S_KNOB_REPORT, S_KEY_TABLE },
+#endif
 };
-/* start.S and shim.c have these as constants: every build above must
- * have them where they are. */
-#define SAME(b) ((b)->sd_lock == 0x80653b44 && (b)->sd_unlock == 0x80653b10 && (b)->sd == 0x8ead1118 && (b)->key_report == 0x805fb0cc \
-                 && (b)->knob_report == 0x805fb148 && (b)->table == 0x8054ea10)
+#define SAME(b) 1
 #define OS_VERSION 0x80400206
 /* The faceplate's keys: bit numbers from bit 0 of the first byte, as
  * rnse's src/dev/panel.rs has them. */
@@ -208,8 +208,8 @@ static void take_over(void)
  * front the stock software is shown no key but those that open the
  * display and eject the disc, and the select knob stands still for it;
  * the volume knob is always its own. */
-#define STOCK_KEY_REPORT ((int (*)(u8 *))0x805fb0cc)
-#define STOCK_KNOB_REPORT ((int (*)(u8 *))0x805fb148)
+#define STOCK_KEY_REPORT ((int (*)(u8 *))S_KEY_REPORT)
+#define STOCK_KNOB_REPORT ((int (*)(u8 *))S_KNOB_REPORT)
 #define BIT(keys, k) ((keys)[(k) / 8] & (1 << ((k) % 8)))
 /* The function keys beside the display (RADIO, NAME, TEL, NAV, INFO in
  * the report's first byte, CAR and SETUP in its second) are the stock

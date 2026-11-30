@@ -22,6 +22,28 @@ fn disc() -> Option<Vec<u8>> {
     std::fs::read(std::env::var_os("RNSE_DISC")?).ok()
 }
 
+/// The variant of the disc the tests are for: V575 (North America), or
+/// RNSE_AASTOCK_VARIANT (V574, VB48 of a European disc).
+fn variant() -> String {
+    std::env::var("RNSE_AASTOCK_VARIANT").unwrap_or_else(|_| "V575".into())
+}
+
+/// The header of aastock/builds/ for an OS module's version (build.sh's
+/// STOCK), if aastock knows that build: V575 10AA has everything where
+/// 1050 has it.
+fn stock(version: &str) -> Option<String> {
+    let name = if version == "V57510AA" { "V5751050" } else { version };
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("aastock/builds/{}.h", name)).exists().then(|| name.to_string())
+}
+
+/// The same for the disc's variant.
+fn stock_of_disc() -> Option<String> {
+    let image = disc()?;
+    let variants = fw::load_variants(&image).ok()?;
+    let v = variants.iter().find(|v| v.name == variant())?;
+    stock(&v.module("OSM")?.version)
+}
+
 /// The viewer for the 193 (-DAA_CRC) and aastock with it behind:
 /// the take-over build, or the one that shows Android Auto beside the
 /// stock software (-DAA_BESIDE).
@@ -50,7 +72,8 @@ fn build_as(beside: bool) -> Option<Vec<u8>> {
         // The ordinary build back, for whoever takes it from there.
         let _ = std::process::Command::new("sh").arg(sdk.join("build.sh")).arg("193").arg(here.join("aaviewer")).current_dir(&sdk).output();
         let out = std::process::Command::new("sh").arg(here.join("aastock/build.sh")).arg(&viewer)
-            .env("EXTRA_CFLAGS", &flags).env("RNSE_SDK", &sdk).envs(beside.then_some(("BESIDE", "1"))).output().unwrap();
+            .env("EXTRA_CFLAGS", &flags).env("RNSE_SDK", &sdk).env("STOCK", stock_of_disc().unwrap_or_else(|| "V5751050".into()))
+            .envs(beside.then_some(("BESIDE", "1"))).output().unwrap();
         std::fs::remove_file(&viewer).ok();
         assert!(out.status.success(), "aastock/build.sh: {}", String::from_utf8_lossy(&out.stderr));
         Some(std::fs::read(here.join("aastock/out/aastock.bin")).unwrap())
@@ -149,10 +172,10 @@ fn console(m: &Machine) -> String {
 /// The stock software with aastock behind APFM, the bridge's card in
 /// the unit's slot 2, started as the boot ROM starts it.
 fn started(image: &[u8], program: &[u8], card: Option<Vec<u8>>) -> Machine {
-    let new = fw::staged_disc(image, "V575", program).unwrap();
+    let new = fw::staged_disc(image, variant().as_str(), program).unwrap();
     let variants = fw::load_variants(&new).unwrap();
-    let v = variants.iter().find(|v| v.name == "V575").unwrap();
-    let index = fw::IndexInfo::from_disc(&new, "V575").unwrap();
+    let v = variants.iter().find(|v| v.name == variant().as_str()).unwrap();
+    let index = fw::IndexInfo::from_disc(&new, variant().as_str()).unwrap();
     let mut m = Machine::for_model(Model::Rnse193);
     m.echo_console = std::env::var_os("RNSE_LINK_ECHO").is_some();
     // The caches as on a unit (the program is in RAM the processor
@@ -161,7 +184,7 @@ fn started(image: &[u8], program: &[u8], card: Option<Vec<u8>>) -> Machine {
     if std::env::var_os("RNSE_AASTOCK_NOCACHE").is_none() {
         m.cache_model();
     }
-    m.install_boot_stub("V575");
+    m.install_boot_stub(variant().as_str());
     m.install(v, &index);
     if let Some(card) = card {
         assert!(m.insert_card(0, rnse::dev::sdhi::Card::from_bytes(card).unwrap()));
@@ -185,7 +208,7 @@ fn press(m: &mut Machine, key: &str, ms: u64) {
 #[test]
 fn aa_takes_over_on_long_media() {
     let Some(image) = disc() else { return };
-    if !fw::load_variants(&image).unwrap().iter().any(|v| v.name == "V575" && v.module("OSM").is_some_and(|m| m.version == "V57510AA" || m.version == "V5751050")) {
+    if !fw::load_variants(&image).unwrap().iter().any(|v| v.name == variant().as_str() && v.module("OSM").is_some_and(|m| stock(&m.version).is_some())) {
         return;
     }
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -217,7 +240,7 @@ fn aa_takes_over_on_long_media() {
 #[test]
 fn aa_starts_when_the_phone_arrives() {
     let Some(image) = disc() else { return };
-    if !fw::load_variants(&image).unwrap().iter().any(|v| v.name == "V575" && v.module("OSM").is_some_and(|m| m.version == "V57510AA" || m.version == "V5751050")) {
+    if !fw::load_variants(&image).unwrap().iter().any(|v| v.name == variant().as_str() && v.module("OSM").is_some_and(|m| stock(&m.version).is_some())) {
         return;
     }
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -246,16 +269,16 @@ fn aa_starts_when_the_phone_arrives() {
 #[test]
 fn stock_unchanged_without_bridge() {
     let Some(image) = disc() else { return };
-    if !fw::load_variants(&image).unwrap().iter().any(|v| v.name == "V575" && v.module("OSM").is_some_and(|m| m.version == "V57510AA" || m.version == "V5751050")) {
+    if !fw::load_variants(&image).unwrap().iter().any(|v| v.name == variant().as_str() && v.module("OSM").is_some_and(|m| stock(&m.version).is_some())) {
         return;
     }
     let Some(program) = build() else { return };
     let variants = fw::load_variants(&image).unwrap();
-    let v = variants.iter().find(|v| v.name == "V575").unwrap();
-    let index = fw::IndexInfo::from_disc(&image, "V575").unwrap();
+    let v = variants.iter().find(|v| v.name == variant().as_str()).unwrap();
+    let index = fw::IndexInfo::from_disc(&image, variant().as_str()).unwrap();
     let mut stock = Machine::for_model(Model::Rnse193);
     stock.echo_console = false;
-    stock.install_boot_stub("V575");
+    stock.install_boot_stub(variant().as_str());
     stock.install(v, &index);
     stock.set_ignition(true);
     stock.start_os(v).unwrap();
@@ -285,7 +308,7 @@ fn stock_unchanged_without_bridge() {
 #[test]
 fn aa_beside_stock_decodes() {
     let Some(image) = disc() else { return };
-    if !fw::load_variants(&image).unwrap().iter().any(|v| v.name == "V575" && v.module("OSM").is_some_and(|m| m.version == "V57510AA" || m.version == "V5751050")) {
+    if !fw::load_variants(&image).unwrap().iter().any(|v| v.name == variant().as_str() && v.module("OSM").is_some_and(|m| stock(&m.version).is_some())) {
         return;
     }
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -350,7 +373,7 @@ fn aa_beside_stock_decodes() {
 fn the_phone_s_sound_beside_the_stock_software() {
     use rnse::dev::radio::Radio;
     let Some(image) = disc() else { return };
-    if !fw::load_variants(&image).unwrap().iter().any(|v| v.name == "V575" && v.module("OSM").is_some_and(|m| m.version == "V57510AA" || m.version == "V5751050")) {
+    if !fw::load_variants(&image).unwrap().iter().any(|v| v.name == variant().as_str() && v.module("OSM").is_some_and(|m| stock(&m.version).is_some())) {
         return;
     }
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -427,7 +450,7 @@ fn the_phone_s_sound_beside_the_stock_software() {
 fn the_steering_wheel_s_keys_beside_the_stock_software() {
     use rnse::dev::hcan::Frame;
     let Some(image) = disc() else { return };
-    if !fw::load_variants(&image).unwrap().iter().any(|v| v.name == "V575" && v.module("OSM").is_some_and(|m| m.version == "V57510AA" || m.version == "V5751050")) {
+    if !fw::load_variants(&image).unwrap().iter().any(|v| v.name == variant().as_str() && v.module("OSM").is_some_and(|m| stock(&m.version).is_some())) {
         return;
     }
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -480,7 +503,7 @@ fn the_steering_wheel_s_keys_beside_the_stock_software() {
 #[test]
 fn mp3_plays_while_the_bridge_is_read() {
     let Some(image) = disc() else { return };
-    if !fw::load_variants(&image).unwrap().iter().any(|v| v.name == "V575" && v.module("OSM").is_some_and(|m| m.version == "V57510AA" || m.version == "V5751050")) {
+    if !fw::load_variants(&image).unwrap().iter().any(|v| v.name == variant().as_str() && v.module("OSM").is_some_and(|m| stock(&m.version).is_some())) {
         return;
     }
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -559,7 +582,7 @@ fn mp3_plays_while_the_bridge_is_read() {
 #[test]
 fn beside_long_media_toggles_and_the_keys_stay_out() {
     let Some(image) = disc() else { return };
-    if !fw::load_variants(&image).unwrap().iter().any(|v| v.name == "V575" && v.module("OSM").is_some_and(|m| m.version == "V57510AA" || m.version == "V5751050")) {
+    if !fw::load_variants(&image).unwrap().iter().any(|v| v.name == variant().as_str() && v.module("OSM").is_some_and(|m| stock(&m.version).is_some())) {
         return;
     }
     let Some(program) = build_as(true) else { return };
@@ -655,7 +678,7 @@ fn beside_long_media_toggles_and_the_keys_stay_out() {
 #[test]
 fn stock_keys_and_eject_with_aa_in_front() {
     let Some(image) = disc() else { return };
-    if !fw::load_variants(&image).unwrap().iter().any(|v| v.name == "V575" && v.module("OSM").is_some_and(|m| m.version == "V57510AA" || m.version == "V5751050")) {
+    if !fw::load_variants(&image).unwrap().iter().any(|v| v.name == variant().as_str() && v.module("OSM").is_some_and(|m| stock(&m.version).is_some())) {
         return;
     }
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -722,7 +745,7 @@ fn stock_keys_and_eject_with_aa_in_front() {
 fn navigation_draws_its_map_beside_android_auto() {
     let Some(image) = disc() else { return };
     let Some(nav) = std::env::var_os("RNSE_NAV_DISC") else { return };
-    if !fw::load_variants(&image).unwrap().iter().any(|v| v.name == "V575" && v.module("OSM").is_some_and(|m| m.version == "V57510AA" || m.version == "V5751050")) {
+    if !fw::load_variants(&image).unwrap().iter().any(|v| v.name == variant().as_str() && v.module("OSM").is_some_and(|m| stock(&m.version).is_some())) {
         return;
     }
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -730,13 +753,13 @@ fn navigation_draws_its_map_beside_android_auto() {
     let Some(card) = card(&root.join("tests/data/margin.264")) else { return };
     let want = std::fs::read_to_string(root.join("tests/data/margin.crc")).unwrap().lines().filter(|l| !l.trim().is_empty()).count();
 
-    let new = fw::staged_disc(&image, "V575", &program).unwrap();
+    let new = fw::staged_disc(&image, variant().as_str(), &program).unwrap();
     let variants = fw::load_variants(&new).unwrap();
-    let v = variants.iter().find(|v| v.name == "V575").unwrap();
-    let index = fw::IndexInfo::from_disc(&new, "V575").unwrap();
+    let v = variants.iter().find(|v| v.name == variant().as_str()).unwrap();
+    let index = fw::IndexInfo::from_disc(&new, variant().as_str()).unwrap();
     let mut m = Machine::for_model(Model::Rnse193);
     m.echo_console = false;
-    m.install_boot_stub("V575");
+    m.install_boot_stub(variant().as_str());
     m.install(v, &index);
     if let Ok(serial) = std::env::var("RNSE_SERIAL") {
         m.set_serial(&serial).unwrap();
@@ -784,7 +807,7 @@ fn navigation_draws_its_map_beside_android_auto() {
 #[test]
 fn the_phone_brings_android_auto_in_front_once_and_takes_it_away() {
     let Some(image) = disc() else { return };
-    if !fw::load_variants(&image).unwrap().iter().any(|v| v.name == "V575" && v.module("OSM").is_some_and(|m| m.version == "V57510AA" || m.version == "V5751050")) {
+    if !fw::load_variants(&image).unwrap().iter().any(|v| v.name == variant().as_str() && v.module("OSM").is_some_and(|m| stock(&m.version).is_some())) {
         return;
     }
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));

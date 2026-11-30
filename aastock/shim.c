@@ -130,9 +130,9 @@ int display_position(void) { return 0; }
 int kit_sdhi_start(int slot);
 int kit_sdhi_read(u32 sector, void *buf);
 int kit_sdhi_read_multi(u32 sector, u32 count, void *buf);
-#define STOCK_SD 0x8ead1118
-#define STOCK_SD_LOCK ((int (*)(int, int))0x80653b44)
-#define STOCK_SD_UNLOCK ((int (*)(int))0x80653b10)
+#define STOCK_SD S_SD
+#define STOCK_SD_LOCK ((int (*)(int, int))S_SD_LOCK)
+#define STOCK_SD_UNLOCK ((int (*)(int))S_SD_UNLOCK)
 #define SDHI 0xff90a000
 static const u8 host_regs[] = { 0x20, 0x22, 0x24, 0x26, 0x28, 0xb2, 0xd8, 0xf0, 0xfc };
 static u16 ours[sizeof host_regs], stocks[sizeof host_regs];
@@ -335,9 +335,9 @@ int canload_frame(u16 id, const u8 *data, int len) { (void)id; (void)data; (void
  * and the viewer has asked for it; the stock software's source is put
  * back when its screens are (beside.c calls aa_sound).  It is left
  * alone while the stock software plays from a card itself (source 4). */
-#define STOCK_RADIO_SEND ((int (*)(int, const u8 *, int))0x805fd6fc)
-#define STOCK_AMP ((volatile u8 *)0x8e9f08cc)
-#define STOCK_WANTS ((volatile u8 *)0x8e9f08c4)   /* the source it wants: 3 the tuner, 1 the CD, 4 a card's file */
+#define STOCK_RADIO_SEND ((int (*)(int, const u8 *, int))S_RADIO_SEND)
+#define STOCK_AMP ((volatile u8 *)S_AMP)
+#define STOCK_WANTS ((volatile u8 *)(S_AMP - 8))  /* the source it wants: 3 the tuner, 1 the CD, 4 a card's file */
 #define SOURCE_TUNER 3
 #define SOURCE_CHIP 4
 #define SOUND_AFTER_MS 15000
