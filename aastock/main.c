@@ -363,8 +363,8 @@ static void keys_task(void)
  * time is put right within a millisecond (beside.c), and now and then
  * the display catches it all the same: a flash of the stock screen.
  *
- * So when the planes have been set anew three times within twenty
- * seconds with Android Auto in front, the stock software is given a
+ * So when the planes have been set anew four times within half a
+ * minute, seconds apart, with Android Auto in front, the stock software is given a
  * key of its own that takes it out of the navigation: CAR, pressed and
  * let go, by reports of this program's as the short MEDIA is.  (In the
  * emulator CAR, TEL, MEDIA and RADIO end it, SETUP, INFO and NAME do
@@ -374,7 +374,7 @@ static void keys_task(void)
  * key pressed instead is that key's screen anyway. */
 #define KEY_CAR 15
 #define KEY_NAV 2
-static u32 parked, park_key, park_step, park_at, park_from, park_count;
+static u32 parked, park_key, park_step, park_at, park_from, park_count, park_times, park_last;
 
 static void park_press(u32 key)
 {
@@ -395,15 +395,29 @@ static void park_task(void)
         STOCK_KEY_REPORT(keys);
         park_step = 0;
     }
-    if (!beside_front() || parked || park_step) {
+    /* The navigation's way of doing it: again and again, seconds apart.
+     * (A change of the stock software's screen sets the planes anew
+     * too, several times within a second, and so does its start: those
+     * are one time each here, and nothing is looked at in the unit's
+     * first half minute.)  Four times within half a minute, each two
+     * seconds or more after the one before. */
+    if (!beside_front() || parked || park_step || now_ms < 30000) {
         park_from = now_ms;
         park_count = beside_resets();
+        park_times = 0;
         return;
     }
-    if (now_ms - park_from >= 20000) {
-        park_from = now_ms;
+    if (beside_resets() != park_count) {
         park_count = beside_resets();
-    } else if (beside_resets() - park_count >= 3) {
+        if (now_ms - park_last >= 2000)
+            park_times++;
+        park_last = now_ms;
+    }
+    if (now_ms - park_from >= 30000) {
+        park_from = now_ms;
+        park_times = 0;
+    } else if (park_times >= 4) {
+        park_times = 0;
         parked = 1;
         say("aastock: the stock software's screen does not keep still: CAR for it\n", 0, 0);
         park_press(KEY_CAR);
