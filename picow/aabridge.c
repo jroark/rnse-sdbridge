@@ -695,9 +695,9 @@ static int ns_input_take(void *ctx, uint16_t *code)
     return 0;
 }
 
+static int asked;            /* the key frame for a unit that reads has been asked for */
 static uint32_t ns_key_asked(void *ctx)
 {
-    static int asked;
     if (unit_seen && key_wanted && !asked) {
         asked = 1;
         keys_asked++;
@@ -862,6 +862,35 @@ static void watch_cyw43(void)
         tight_loop_contents();
 }
 
+/* The unit that stops reading: gone to sleep with the key out, or
+ * switched off.  The phone's session was held where it stood then, its
+ * pictures waiting for a reader, and on a bench 193 (2026-11-29, a
+ * quarter of an hour of sleep) the phone closed it when the unit came
+ * back and did not start another.  So a unit that has read nothing for
+ * UNIT_GONE_MS is no unit, as before the first read: the phone's
+ * messages are counted and dropped and its pictures acknowledged as
+ * they end, and its session goes on; the unit's next read asks the
+ * phone for a key frame as its first did.  (Any read of the card
+ * counts: `reads` is all core 0 gives of the time.) */
+#define UNIT_GONE_MS 3000
+static void watch_unit(void)
+{
+    static uint32_t last_reads, read_at;
+    uint32_t now = ms();
+    if (reads != last_reads || !unit_seen) {
+        last_reads = reads;
+        read_at = now;
+        return;
+    }
+    if (now - read_at < UNIT_GONE_MS)
+        return;
+    unit_seen = 0;
+    key_wanted = 1;
+    asked = 0;
+    read_at = now;
+    printf("the unit has read nothing for %u s: no unit, the phone's pictures are dropped until it reads again\n", UNIT_GONE_MS / 1000);
+}
+
 static int listen_on(uint16_t port)
 {
     struct tcp_pcb *l = tcp_new_ip_type(IPADDR_TYPE_V4);
@@ -943,6 +972,7 @@ static void core1(void)
             aa_feed_run(&feed);
         stats();
         watch_cyw43();
+        watch_unit();
         led();
     }
 }
