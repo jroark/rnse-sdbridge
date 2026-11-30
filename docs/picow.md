@@ -126,6 +126,13 @@ Wiring, drawn: the "Pico W bridge wiring" page (claude.ai artifact), from the ta
 - **Black screen after the handover.** With the viewer started while the board was dropping pictures, the viewer decoded 30 fps and showed nothing: the codec configuration had been dropped and no key frame was asked for. Now the configuration is always kept, and a key frame is asked for at the unit's first read (`ef0c0c0`). Video shows on the unit after the handover.
 - **Stutter.** Sound stuttered during Maps redraws with the 384-block ring. It is now 480 blocks (`9c46a45`). The handshake's heap peak is 37 KB of the 73 KB there.
 
+## The radio's bus and Bluetooth, 2026-11-29 (bench 193, beside the stock software)
+
+- **The fault.** In the unit's slot, every 46 s to 19 min of a session, one frame from the CYW43 came wrong (`[CYW43] error: hdr mismatch`): its first byte right, some 12 bits right, the rest of the frame noise; the bus's test word still read `feedbead`, and nothing was received afterwards. `watch_cyw43` starts the board again at the first such header (`picow/patches/cyw43-spi-resync.patch` counts and logs them). The phone is back in about half a minute.
+- **When.** The four faults with a clock time fell at seconds 18, 43, 43 and 43 of the minute, five apart, across restarts of the board and the unit: something periodic outside both.
+- **The experiment.** The CYW43 carries Bluetooth over the same bus as Wi-Fi. `btstart_radio(0)` switches Bluetooth off 15 s into a session and on again when the session ends (`-DPICOAA_BT_STAYS` keeps it on). A Pixel kept its session without Bluetooth, and was called again and came back after one ended. From then no fault in some 45 min over four sessions, where the longest gap before had been 19 min. Not proven: no single long session yet, and the cause within the bus is not known.
+- **A unit that goes.** A unit that reads nothing for 3 s is taken for gone (asleep): the session is kept, the pictures dropped, and the phone asked to pause (the key MEDIA_PAUSE) if its sound came within the last 10 s, and to play again when the unit reads again. The last second was not enough: the sound is held back before the unit is taken for gone. Seen: the session kept over 3.5 min of sleep. The pause with the 10 s rule has not yet been seen.
+
 ## Things to know
 
 - **Flash writes and core 0.** BTstack writes the pairing keys to the last two sectors of the flash. The pico-sdk's default way to write flash safely stops the other core, and core 0 is the card's command line with no interrupts, so it can't be stopped. `aabridge.c` therefore replaces `get_flash_safety_helper` and only turns off core 1's interrupts.
