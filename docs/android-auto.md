@@ -364,6 +364,18 @@ The stock software takes the disc for an update at every start (index
 0990: above any installed one) and starts the viewer, about as long
 after the start as it takes it to read a disc.
 
+- **Nothing acknowledging on CAN (bench 193, beside the stock
+  software, 2026-11-29).** A unit started with no other node on its bus
+  (the CAN adapter's logger had stopped) read nothing from the bridge
+  for 4 to 5 s about every 20 s, picture and sound standing still, for
+  some twelve minutes; then it settled, and sent nothing on CAN any
+  more. Started again with the adapter acknowledging: no such gaps in
+  six minutes, and the unit on CAN as usual. One run each way: taken to
+  be the stock software trying its bus again and again, not shown. A
+  car's bus always acknowledges. On a bench, have the adapter open and
+  acknowledging before the unit is switched on. (The Pico W bridge
+  answered each gap by asking the phone to pause and to play again,
+  which made the sound worse: a gap of 3 s is enough for it.)
 - **Switched off by the knob (beside the stock software).** Standby
   leaves the stock software and the viewer running and reading the
   bridge, so the bridge does not take the unit for gone. The resident
